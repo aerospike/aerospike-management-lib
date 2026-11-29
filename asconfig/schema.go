@@ -208,6 +208,13 @@ func IsDynamicConfig(log logr.Logger, dynamic sets.Set[string], conf string,
 		return true
 	}
 
+	// The server builds its client-facing service lists only at startup, so clients see an
+	// advertise-ipv6 change only after a restart.
+	// TODO: Update this when server fixes it in SERVER-2156
+	if context == info.ConfigServiceContext && baseKey == keyAdvertiseIPv6 {
+		return false
+	}
+
 	// Marking these fields as static as corresponding set-config commands are not straight forward.
 	staticFieldSet := sets.NewSet("rack-id")
 	if staticFieldSet.Contains(baseKey) {
