@@ -26,6 +26,35 @@ func TestProcessBenchmarkFlagWithoutValue(t *testing.T) {
 	}
 }
 
+func TestProcessOrderByMemoryLimitSizeSuffix(t *testing.T) {
+	testCases := []struct {
+		input    string
+		expected uint64
+	}{
+		{input: "0", expected: 0},
+		{input: "1073741824", expected: 1073741824},
+		{input: "128M", expected: 134217728},
+		{input: "2G", expected: 2147483648},
+		{input: "1T", expected: 1099511627776},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.input, func(t *testing.T) {
+			scanner := bufio.NewScanner(strings.NewReader("order-by-memory-limit " + tc.input))
+
+			conf, err := process(logr.Discard(), scanner, Conf{})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			got := conf["order-by-memory-limit"]
+			if got != tc.expected {
+				t.Errorf("expected order-by-memory-limit=%d (uint64), got %v (%T)", tc.expected, got, got)
+			}
+		})
+	}
+}
+
 func TestProcessLoggingContext(t *testing.T) {
 	testCases := []struct {
 		name     string

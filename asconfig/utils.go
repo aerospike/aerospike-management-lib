@@ -758,7 +758,8 @@ func isSizeOrTime(key string) (bool, humanize) {
 		"mounts-budget", "data-size",
 		"quarantine-allocations", "flush-size",
 		"post-write-cache", "indexes-memory-budget",
-		"sindex-stage-size", "max-record-size":
+		"sindex-stage-size", "max-record-size",
+		"order-by-memory-limit":
 		return true, deHumanizeSize
 
 	default:
