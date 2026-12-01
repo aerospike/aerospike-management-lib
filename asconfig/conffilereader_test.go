@@ -55,6 +55,40 @@ func TestProcessOrderByMemoryLimitSizeSuffix(t *testing.T) {
 	}
 }
 
+func TestProcessOrderByMemoryLimitMalformed(t *testing.T) {
+	inputs := []string{
+		"-1",
+		"abc",
+		"G",
+		"2X",
+		"2GB",
+		"1.5G",
+		"0x10",
+		"+1073741824",
+		"1e9",
+		"1073741824.0",
+		"16384P",
+		"16385P",
+		"18446744073709551616",
+	}
+
+	for _, input := range inputs {
+		t.Run(input, func(t *testing.T) {
+			scanner := bufio.NewScanner(strings.NewReader("order-by-memory-limit " + input))
+
+			conf, err := process(logr.Discard(), scanner, Conf{})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			got := conf["order-by-memory-limit"]
+			if got != input {
+				t.Errorf("expected order-by-memory-limit=%q (string), got %v (%T)", input, got, got)
+			}
+		})
+	}
+}
+
 func TestProcessLoggingContext(t *testing.T) {
 	testCases := []struct {
 		name     string
