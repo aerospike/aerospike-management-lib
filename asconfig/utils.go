@@ -9,6 +9,7 @@ package asconfig
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -111,6 +112,10 @@ func deHumanizeSize(val string) (uint64, error) {
 	n, err := strconv.ParseUint(val[:len(val)-1], 10, 64)
 	if err != nil {
 		return n, err
+	}
+
+	if n > math.MaxUint64/multiplier {
+		return 0, strconv.ErrRange
 	}
 
 	n *= multiplier
@@ -758,7 +763,8 @@ func isSizeOrTime(key string) (bool, humanize) {
 		"mounts-budget", "data-size",
 		"quarantine-allocations", "flush-size",
 		"post-write-cache", "indexes-memory-budget",
-		"sindex-stage-size", "max-record-size":
+		"sindex-stage-size", "max-record-size",
+		"order-by-memory-limit":
 		return true, deHumanizeSize
 
 	default:

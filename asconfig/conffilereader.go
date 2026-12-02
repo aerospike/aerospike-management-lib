@@ -181,7 +181,12 @@ func writeConf(log logr.Logger, tok []string, conf Conf) error {
 
 	// Handle human readable content
 	if ok, humanizeFn := isSizeOrTime(cfgName); ok {
-		conf[cfgName], _ = humanizeFn(tok[1])
+		if v, err := humanizeFn(tok[1]); err == nil {
+			conf[cfgName] = v
+		} else {
+			conf[cfgName] = tok[1]
+		}
+
 		return nil
 	}
 	// More special Case handling

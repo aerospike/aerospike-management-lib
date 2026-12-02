@@ -3,6 +3,7 @@ package asconfig
 import (
 	"log"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -786,6 +787,57 @@ func (s *AsConfigTestSuite) TestAsConfigGetExpandMap() {
 
 			s.Assert().Nil(err)
 			s.Assert().Equal(tc.expected, *actual)
+		})
+	}
+}
+
+func (s *AsConfigTestSuite) TestOrderByMemoryLimitValidation() {
+	testCases := []struct {
+		value      string
+		wantKeyErr bool
+	}{
+		{value: "0", wantKeyErr: false},
+		{value: "1073741824", wantKeyErr: false},
+		{value: "2G", wantKeyErr: false},
+		{value: "2GB", wantKeyErr: true},
+		{value: "-1", wantKeyErr: true},
+		{value: "abc", wantKeyErr: true},
+		{value: "1.5G", wantKeyErr: true},
+		{value: "16384P", wantKeyErr: true},
+	}
+
+	for _, tc := range testCases {
+		s.Run(tc.value, func() {
+			confText := "service {\n\torder-by-memory-limit " + tc.value + "\n}\n"
+
+			asConfig, err := FromConfFile(logr.Discard(), strings.NewReader(confText))
+			s.Require().NoError(err)
+
+			_, vErrs, err := asConfig.IsValid(logr.Discard(), "8.2.1")
+			if err != nil {
+				s.Require().ErrorIs(err, ErrConfigSchema)
+			}
+
+			var keyErrs []string
+
+			for _, vErr := range vErrs {
+				if strings.Contains(vErr.Field, "order-by-memory-limit") ||
+					strings.Contains(vErr.Context, "order-by-memory-limit") {
+					keyErrs = append(keyErrs, vErr.Field+": "+vErr.Description)
+				}
+			}
+
+			stored := (*asConfig.GetFlatMap())["service.order-by-memory-limit"]
+
+			if tc.wantKeyErr {
+				s.Assert().NotEmpty(keyErrs,
+					"expected a validation error on order-by-memory-limit=%s, got none (stored %v (%T))",
+					tc.value, stored, stored)
+			} else {
+				s.Assert().Empty(keyErrs,
+					"expected no validation error on order-by-memory-limit=%s (stored %v (%T))",
+					tc.value, stored, stored)
+			}
 		})
 	}
 }
