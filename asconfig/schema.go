@@ -132,8 +132,11 @@ func baseVersion(ver string) (string, error) {
 	return baseVersion, nil
 }
 
-// GetDynamic return the map of values which are dynamic
-// values.
+// GetDynamic returns the set of config keys marked "dynamic": true in the schema for ver.
+// It is the raw schema view and does not apply the overrides in IsDynamicConfig, which
+// treats some schema-dynamic keys as static (e.g. rack-id, service.advertise-ipv6) and
+// some others as dynamic. Use IsDynamicConfig or IsAllDynamicConfig to decide whether a
+// config change can be applied without a restart.
 func GetDynamic(ver string) (sets.Set[string], error) {
 	flatSchema, err := getFlatSchema(ver)
 	if err != nil {
