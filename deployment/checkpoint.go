@@ -252,9 +252,14 @@ func ClassifyCheckpointSaveResponse(resp string) CheckpointSaveVerdict {
 //	ns2:state=copying:files_completed=20:files_total=42:is_parked=true:park_ms=1500
 //
 // A node that is configured but checkpointing NOTHING — every namespace opted out or
-// fully durable — still parks on a checkpoint-save, and reports the park alone, with no namespace name and no state.
-// Server 8.2.1 record outputs: node:is_parked=true:park_ms=1500
-// Server 8.2.1 outputs bare park fields: is_parked=true:park_ms=1500
+// fully durable — still parks on a checkpoint-save, and reports the park alone, with no
+// namespace record. Server 8.2.1 sends the node record on its own:
+//
+//	node:is_parked=true:park_ms=1500
+//
+// Server 8.2.0 sends bare park fields, with no label and no state:
+//
+//	is_parked=true:park_ms=1500
 //
 // That is a success, not an error: the node has left the cluster and has to be reaped like any other parked node.
 // Malformed entries are skipped rather than failing the whole parse, so one bad entry
