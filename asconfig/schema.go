@@ -132,8 +132,11 @@ func baseVersion(ver string) (string, error) {
 	return baseVersion, nil
 }
 
-// GetDynamic return the map of values which are dynamic
-// values.
+// GetDynamic returns the set of config keys marked "dynamic": true in the schema for ver.
+// It is the raw schema view and does not apply the overrides in IsDynamicConfig, which
+// treats some schema-dynamic keys as static (e.g. rack-id, service.advertise-ipv6) and
+// some others as dynamic. Use IsDynamicConfig or IsAllDynamicConfig to decide whether a
+// config change can be applied without a restart.
 func GetDynamic(ver string) (sets.Set[string], error) {
 	flatSchema, err := getFlatSchema(ver)
 	if err != nil {
@@ -206,6 +209,13 @@ func IsDynamicConfig(log logr.Logger, dynamic sets.Set[string], conf string,
 	// Name key for XDR context is considered as dynamic, as both DCs and Namespaces in DCs can be added dynamically.
 	if context == info.ConfigXDRContext && baseKey == KeyName {
 		return true
+	}
+
+	// The server builds its client-facing service lists only at startup, so clients see an
+	// advertise-ipv6 change only after a restart.
+	// TODO: Update this when server fixes it in SERVER-2156
+	if context == info.ConfigServiceContext && baseKey == keyAdvertiseIPv6 {
+		return false
 	}
 
 	// Marking these fields as static as corresponding set-config commands are not straight forward.
