@@ -1238,6 +1238,13 @@ func parseConfigSetsInfo(res string) lib.Stats {
 				}
 			}
 
+			// The server prints a configured -1 as unsigned 32-bit.
+			for _, k := range []string{"default-ttl", "default-read-touch-ttl-pct"} {
+				if setStat[k] == int64(math.MaxUint32) {
+					setStat[k] = int64(-1)
+				}
+			}
+
 			stats[set] = setStat
 		}
 	}
