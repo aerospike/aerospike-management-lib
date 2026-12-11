@@ -89,6 +89,76 @@ func TestProcessOrderByMemoryLimitMalformed(t *testing.T) {
 	}
 }
 
+func TestProcessDefaultTTL(t *testing.T) {
+	testCases := []struct {
+		input    string
+		expected any
+	}{
+		{input: "0", expected: uint64(0)},
+		{input: "40", expected: uint64(40)},
+		{input: "1d", expected: uint64(86400)},
+		{input: "-1", expected: int64(-1)},
+		{input: "-2", expected: int64(-2)},
+		{input: "-1d", expected: "-1d"},
+		{input: "abc", expected: "abc"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.input, func(t *testing.T) {
+			scanner := bufio.NewScanner(strings.NewReader("default-ttl " + tc.input))
+
+			conf, err := process(logr.Discard(), scanner, Conf{})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			got := conf["default-ttl"]
+			if got != tc.expected {
+				t.Errorf("expected default-ttl=%v (%T), got %v (%T)", tc.expected, tc.expected, got, got)
+			}
+		})
+	}
+}
+
+func TestSetDefaultTTLMinusOneDynamicUpdate(t *testing.T) {
+	const key = "namespaces.{test}.sets.{s1}.default-ttl"
+
+	log := logr.Discard()
+	flatConf := func(ttl string) Conf {
+		src := "namespace test {\n  replication-factor 2\n  set s1 {\n    default-ttl " + ttl + "\n  }\n}\n"
+
+		c, err := NewASConfigFromBytes(log, []byte(src), AeroConfig)
+		if err != nil {
+			t.Fatalf("parse default-ttl %s: %v", ttl, err)
+		}
+
+		return *c.GetFlatMap()
+	}
+
+	for _, current := range []string{"3600", "0"} {
+		t.Run("from "+current, func(t *testing.T) {
+			diff, err := ConfDiff(log, flatConf("-1"), flatConf(current), true, "8.2.1")
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			if got := diff[key][Update]; got != int64(-1) {
+				t.Fatalf("expected update to int64(-1), got %v (%T) in %v", got, got, diff)
+			}
+
+			cmds, err := CreateSetConfigCmdListWithBuildVersion(log, diff, nil, nil, "8.2.1.0")
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			want := "set-config:context=namespace;namespace=test;set=s1;default-ttl=-1"
+			if len(cmds) != 1 || cmds[0] != want {
+				t.Errorf("expected [%s], got %v", want, cmds)
+			}
+		})
+	}
+}
+
 func TestProcessLoggingContext(t *testing.T) {
 	testCases := []struct {
 		name     string
