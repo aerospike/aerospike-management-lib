@@ -2,6 +2,7 @@ package info
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -1334,5 +1335,25 @@ func TestParseNodeEndpointListAsStats_NodeDetails(t *testing.T) {
 	endpoints2, _ := node2["endpoints"].([]string)
 	if len(endpoints2) != 1 {
 		t.Errorf("Node 2: expected 1 endpoint, got %d", len(endpoints2))
+	}
+}
+
+func TestParseStatSetsInfo(t *testing.T) {
+	res := "ns=test:set=s1:objects=10:default-ttl=4294967295:default-read-touch-ttl-pct=4294967295;" +
+		"ns=test:set=s2:objects=20:default-ttl=3600:default-read-touch-ttl-pct=0;"
+
+	want := lib.Stats{
+		"s1": lib.Stats{
+			"ns": "test", "set": "s1", "objects": int64(10),
+			"default-ttl": int64(-1), "default-read-touch-ttl-pct": int64(-1),
+		},
+		"s2": lib.Stats{
+			"ns": "test", "set": "s2", "objects": int64(20),
+			"default-ttl": int64(3600), "default-read-touch-ttl-pct": int64(0),
+		},
+	}
+
+	if got := parseStatSetsInfo(res); !reflect.DeepEqual(got, want) {
+		t.Errorf("parseStatSetsInfo() = %v, want %v", got, want)
 	}
 }
