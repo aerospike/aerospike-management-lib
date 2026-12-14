@@ -6,13 +6,13 @@ require (
 	github.com/aerospike/aerospike-client-go/v8 v8.10.0
 	github.com/deckarep/golang-set/v2 v2.9.0
 	github.com/go-logr/logr v1.4.4
-	github.com/moby/moby/api v1.57.0
-	github.com/moby/moby/client v0.6.3
+	github.com/moby/moby/api v1.57.1
+	github.com/moby/moby/client v0.6.4
 	github.com/stretchr/testify v1.12.1
 	github.com/xeipuuv/gojsonschema v1.2.0
 	go.uber.org/mock v0.6.0
 	gopkg.in/yaml.v3 v3.0.1
-	k8s.io/apimachinery v0.37.3
+	k8s.io/apimachinery v0.37.4
 )
 
 require (
