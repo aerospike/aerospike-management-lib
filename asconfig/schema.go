@@ -64,8 +64,12 @@ func Init(log logr.Logger, schemaDir string) error {
 }
 
 // InitFromMap init schema map from a map.
-// Map key format -> 4.1.0
+// Map key format -> 4.1.0, or a full server build such as 8.3.0.0-17-gcac8d417d
 // Map value format -> string of json schema
+//
+// A version is looked up by its exact string first and then by its a.b.c, so a
+// schema keyed by a build is used only for that build, and a schema keyed by
+// a.b.c covers every other build of that version.
 func InitFromMap(log logr.Logger, schemaMap map[string]string) {
 	schemas = make(map[string]string)
 
@@ -91,31 +95,42 @@ func versionFormat(filename string) string {
 	return strings.ReplaceAll(name, "_", ".")
 }
 
+// lookupSchema returns the schema for ver: the one keyed by ver itself, else the one
+// keyed by its a.b.c base version.
+func lookupSchema(ver string) (schema string, found bool, err error) {
+	if schema, ok := schemas[ver]; ok {
+		return schema, true, nil
+	}
+
+	baseVersion, err := baseVersion(ver)
+	if err != nil {
+		return baseVersion, false, err
+	}
+
+	schema, ok := schemas[baseVersion]
+
+	return schema, ok, nil
+}
+
 // isSupportedVersion returns true if server version supported by ACC
 func isSupportedVersion(ver string) (bool, error) {
-	baseVersion, err := baseVersion(ver)
+	_, found, err := lookupSchema(ver)
 	if err != nil {
 		return false, err
 	}
 
-	_, ok := schemas[baseVersion]
-	if ok {
-		return true, nil
-	}
-
-	return false, nil
+	return found, nil
 }
 
 // getSchema returns JSON schema string based on the passed in version.
 // return nil if not supported.
 func getSchema(ver string) (string, error) {
-	baseVersion, err := baseVersion(ver)
+	schema, found, err := lookupSchema(ver)
 	if err != nil {
-		return baseVersion, err
+		return schema, err
 	}
 
-	schema, ok := schemas[baseVersion]
-	if ok {
+	if found {
 		return schema, nil
 	}
 
