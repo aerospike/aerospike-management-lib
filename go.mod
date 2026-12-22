@@ -1,6 +1,6 @@
 module github.com/aerospike/aerospike-management-lib
 
-go 1.26.10
+go 1.26.12
 
 require (
 	github.com/aerospike/aerospike-client-go/v8 v8.10.0
