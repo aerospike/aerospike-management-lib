@@ -19,6 +19,10 @@ import (
 // map of version to schema
 var schemas map[string]string
 
+// schemaBaseVersions maps the key of each schema registered with AddSchema to the a.b.c
+// server version it is for.
+var schemaBaseVersions map[string]string
+
 var validVersionRe = regexp.MustCompile(`(\d+\.){2}\d+`)
 var defRegex = regexp.MustCompile("(.*).default$")
 var dynRegex = regexp.MustCompile("(.*).dynamic$")
@@ -34,6 +38,7 @@ func Init(log logr.Logger, schemaDir string) error {
 	log.V(1).Info("Config schema dir", "dir", schemaDir)
 
 	schemas = make(map[string]string)
+	schemaBaseVersions = make(map[string]string)
 
 	fileInfo, err := os.ReadDir(schemaDir)
 	if err != nil {
@@ -72,12 +77,49 @@ func Init(log logr.Logger, schemaDir string) error {
 // a.b.c covers every other build of that version.
 func InitFromMap(log logr.Logger, schemaMap map[string]string) {
 	schemas = make(map[string]string)
+	schemaBaseVersions = make(map[string]string)
 
 	for name, schema := range schemaMap {
 		log.V(1).Info("Config schema added", "version", name)
 
 		schemas[name] = schema
 	}
+}
+
+// AddSchema adds schema under key, an opaque name the lib never parses, such as a
+// server image tag. version is the server version the schema is for, such as 8.2.2.0 or
+// 8.2.2; its a.b.c is what BaseVersion and the upgrade checks use for key.
+//
+// Call it after Init or InitFromMap, which drop schemas added before them. Pass key
+// where a version is asked for to use the schema; a version never resolves to it, so
+// pick a key no server version can equal. It fails when key is empty or already holds
+// a schema, or when version is not a server version.
+func AddSchema(key, version, schema string) error {
+	if key == "" {
+		return fmt.Errorf("config schema key is empty")
+	}
+
+	if _, ok := schemas[key]; ok {
+		return fmt.Errorf("config schema %s already added", key)
+	}
+
+	base, err := baseVersion(version)
+	if err != nil {
+		return fmt.Errorf("config schema %s: %w", key, err)
+	}
+
+	if schemas == nil {
+		schemas = make(map[string]string)
+	}
+
+	if schemaBaseVersions == nil {
+		schemaBaseVersions = make(map[string]string)
+	}
+
+	schemas[key] = schema
+	schemaBaseVersions[key] = base
+
+	return nil
 }
 
 func versionFormat(filename string) string {
@@ -137,8 +179,13 @@ func getSchema(ver string) (string, error) {
 	return "", fmt.Errorf("unsupported version")
 }
 
-// BaseVersion returns baseVersion for ver
+// BaseVersion returns baseVersion for ver. For the key of a schema added with AddSchema it
+// is the version given there.
 func baseVersion(ver string) (string, error) {
+	if base, ok := schemaBaseVersions[ver]; ok {
+		return base, nil
+	}
+
 	baseVersion := validVersionRe.FindString(ver)
 	if baseVersion == "" {
 		return baseVersion, fmt.Errorf("invalid version")

@@ -56,3 +56,66 @@ func TestSchemaLookupExactKeyBeforeBaseVersion(t *testing.T) {
 	assert.NoError(t, IsValidUpgrade("8.3.0.0-17-gaaaaaaa", "8.3.0.0-42-gbbbbbbb"))
 	assert.Error(t, IsValidUpgrade("8.3.0.0-17-gaaaaaaa", "8.3.0.0-50-gccccccc"))
 }
+
+func TestAddSchemaOpaqueKey(t *testing.T) {
+	savedSchemas, savedBases := schemas, schemaBaseVersions
+
+	t.Cleanup(func() { schemas, schemaBaseVersions = savedSchemas, savedBases })
+
+	InitFromMap(logr.Discard(), map[string]string{"8.2.1": `{"built-in":"8.2.1"}`})
+
+	// A key that holds no server version for the lib to parse.
+	key := "image:SERVER-3024-legacy-schema-image_20261223T093035Z"
+	require.NoError(t, AddSchema(key, "8.2.2.0", `{"image":"8.2.2"}`))
+
+	got, err := getSchema(key)
+	require.NoError(t, err)
+	assert.Equal(t, `{"image":"8.2.2"}`, got)
+
+	supported, err := IsSupportedVersion(key)
+	require.NoError(t, err)
+	assert.True(t, supported)
+
+	base, err := BaseVersion(key)
+	require.NoError(t, err)
+	assert.Equal(t, "8.2.2", base)
+
+	assert.NoError(t, IsValidUpgrade("8.2.1.0", key))
+	assert.NoError(t, IsValidUpgrade(key, "8.2.1.0"))
+
+	upgrade, err := IsUpgrade("8.2.1.0", key)
+	require.NoError(t, err)
+	assert.True(t, upgrade)
+
+	upgrade, err = IsUpgrade(key, "8.2.1.0")
+	require.NoError(t, err)
+	assert.False(t, upgrade)
+
+	// A key compares as its a.b.c: equal to that a.b.c, older than any patch after it.
+	upgrade, err = IsUpgrade(key, "8.2.2")
+	require.NoError(t, err)
+	assert.False(t, upgrade)
+
+	upgrade, err = IsUpgrade(key, "8.2.2.1")
+	require.NoError(t, err)
+	assert.True(t, upgrade)
+
+	_, err = GetDynamic(key)
+	assert.NoError(t, err)
+
+	// A version never resolves to the added schema.
+	supported, err = IsSupportedVersion("8.2.2.0")
+	require.NoError(t, err)
+	assert.False(t, supported)
+
+	assert.Error(t, AddSchema(key, "8.2.2.0", "{}"), "duplicate key")
+	assert.Error(t, AddSchema("8.2.1", "8.2.1.0", "{}"), "key of an existing schema")
+	assert.Error(t, AddSchema("", "8.2.2.0", "{}"), "empty key")
+	assert.Error(t, AddSchema("image:other", "latest", "{}"), "not a version")
+
+	// InitFromMap drops added schemas.
+	InitFromMap(logr.Discard(), map[string]string{"8.2.1": "{}"})
+
+	supported, err = IsSupportedVersion(key)
+	assert.False(t, supported && err == nil)
+}
