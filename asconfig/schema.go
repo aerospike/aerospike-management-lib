@@ -140,18 +140,18 @@ func versionFormat(filename string) string {
 // lookupSchema returns the schema for ver: the one keyed by ver itself, else the one
 // keyed by its a.b.c base version.
 func lookupSchema(ver string) (schema string, found bool, err error) {
-	if schema, ok := schemas[ver]; ok {
+	if schema, found = schemas[ver]; found {
 		return schema, true, nil
 	}
 
-	baseVersion, err := baseVersion(ver)
+	base, err := baseVersion(ver)
 	if err != nil {
-		return baseVersion, false, err
+		return "", false, err
 	}
 
-	schema, ok := schemas[baseVersion]
+	schema, found = schemas[base]
 
-	return schema, ok, nil
+	return schema, found, nil
 }
 
 // isSupportedVersion returns true if server version supported by ACC
