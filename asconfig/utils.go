@@ -42,11 +42,16 @@ var BenchmarkConfigs = []string{
 
 var portRegex = regexp.MustCompile("port")
 
-type humanize func(string) (uint64, error)
+type humanize func(string) (any, error)
 
-func deHumanizeTime(val string) (uint64, error) {
+func deHumanizeTime(val string) (any, error) {
 	if val == "" {
-		return 0, nil
+		return uint64(0), nil
+	}
+
+	// Negative values (e.g. set default-ttl -1) take no unit suffix; the schema checks the range.
+	if val[0] == '-' {
+		return strconv.ParseInt(val, 10, 64)
 	}
 
 	endswith := val[len(val)-1]
@@ -765,7 +770,7 @@ func isSizeOrTime(key string) (bool, humanize) {
 		"post-write-cache", "indexes-memory-budget",
 		"sindex-stage-size", "max-record-size",
 		"order-by-memory-limit":
-		return true, deHumanizeSize
+		return true, func(v string) (any, error) { return deHumanizeSize(v) }
 
 	default:
 		return false, nil

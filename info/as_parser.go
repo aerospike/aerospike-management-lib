@@ -1110,11 +1110,27 @@ func parseStatSetsInfo(res string) lib.Stats {
 
 	// Change this list in map
 	stats := make(lib.Stats)
+
 	for _, setStat := range ml {
+		setMinusOneValues(setStat)
 		stats[setStat.TryString("set", "")] = setStat
 	}
 
 	return stats
+}
+
+const (
+	setDefaultTTL             = "default-ttl"
+	setDefaultReadTouchTTLPct = "default-read-touch-ttl-pct"
+)
+
+// setMinusOneValues restores -1 for set configs the server prints as unsigned 32-bit.
+func setMinusOneValues(setStat lib.Stats) {
+	for _, k := range []string{setDefaultTTL, setDefaultReadTouchTTLPct} {
+		if setStat[k] == int64(math.MaxUint32) {
+			setStat[k] = int64(-1)
+		}
+	}
 }
 
 func parseStatBinsInfo(res string) lib.Stats {
@@ -1237,6 +1253,8 @@ func parseConfigSetsInfo(res string) lib.Stats {
 					delete(setStat, k)
 				}
 			}
+
+			setMinusOneValues(setStat)
 
 			stats[set] = setStat
 		}
