@@ -7,6 +7,7 @@ import (
 	"math"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -229,6 +230,18 @@ func NewAsInfoWithConnFactory(
 	}
 }
 
+// loginRefusedError is a login that the server answered, and refused.
+type loginRefusedError struct {
+	error
+}
+
+func (e *loginRefusedError) Unwrap() error {
+	return e.error
+}
+
+// maxDCs is more than the 64 that the server allows. Each costs a request.
+const maxDCs = 256
+
 var maxInfoRetries = 3
 var asTimeout = time.Second * 100
 
@@ -245,6 +258,12 @@ func (info *AsInfo) RequestInfo(cmd ...string) (
 		result, err = info.doInfo(cmd...)
 		if err == nil {
 			return result, nil
+		}
+
+		// The answer would be the same.
+		var refused *loginRefusedError
+		if errors.As(err, &refused) {
+			return nil, err
 		}
 	}
 
@@ -314,10 +333,17 @@ func (info *AsInfo) doInfo(commands ...string) (map[string]string, error) {
 
 			ae := &aero.AerospikeError{}
 			if errors.As(aerr, &ae) {
-				return nil, fmt.Errorf(
+				err := fmt.Errorf(
 					"failed to authenticate user `%s` in aerospike server, result code %v: %w",
 					info.policy.User, ae.ResultCode, aerr,
 				)
+
+				// The codes of errors on the client's side are negative.
+				if ae.ResultCode > 0 && ae.ResultCode != ast.TIMEOUT {
+					return nil, &loginRefusedError{err}
+				}
+
+				return nil, err
 			}
 
 			return nil, fmt.Errorf(
@@ -783,60 +809,28 @@ func (info *AsInfo) createXDRConfigCmdList(m map[string]string) ([]string, error
 	}
 
 	m = mergeDicts(m, resp)
-	dcNames := ParseDCNames(m)
-	results := make(chan error, len(dcNames))
 
-	var (
-		wg   sync.WaitGroup
-		lock sync.Mutex
-	)
-
-	for _, dc := range dcNames {
-		wg.Add(1)
-
-		go func(dc string) {
-			defer wg.Done()
-
-			resp, err := info.doInfo(cmdConfigDC + dc)
-			if err != nil {
-				results <- err
-				return
-			}
-
-			var nsNames []string
-
-			rawDCConfig := resp[cmdConfigDC+dc]
-			dcConfig := ParseIntoMap(rawDCConfig, ";", "=")
-			rawNames, ok := dcConfig[constStatNSNames].(string)
-
-			if ok {
-				nsNames = strings.Split(rawNames, ",")
-			} else {
-				nsNames = []string{}
-			}
-
-			dcCmds := info.createDCNamespaceConfigCmdList(dc, nsNames...)
-
-			lock.Lock()
-
-			m = mergeDicts(m, resp)
-
-			cmdList = append(cmdList, dcCmds...)
-
-			lock.Unlock()
-
-			results <- nil
-		}(dc)
+	dcNames := slices.Compact(slices.Sorted(slices.Values(ParseDCNames(m))))
+	if len(dcNames) > maxDCs {
+		return nil, fmt.Errorf("%w: %d", errTooManyDCs, len(dcNames))
 	}
 
-	wg.Wait()
-	close(results)
-
-	// Return the first error if one occurred
-	for err := range results {
+	for _, dc := range dcNames {
+		resp, err := info.doInfo(cmdConfigDC + dc)
 		if err != nil {
 			return cmdList, err
 		}
+
+		var nsNames []string
+
+		dcConfig := ParseIntoMap(resp[cmdConfigDC+dc], ";", "=")
+		if rawNames, ok := dcConfig[constStatNSNames].(string); ok {
+			nsNames = strings.Split(rawNames, ",")
+		}
+
+		m = mergeDicts(m, resp)
+
+		cmdList = append(cmdList, info.createDCNamespaceConfigCmdList(dc, nsNames...)...)
 	}
 
 	return cmdList, nil
@@ -943,11 +937,65 @@ func mergeDicts(m1, m2 map[string]string) map[string]string {
 // execute raw cmds
 // *******************************************************************************************
 
+// requestIsolated requests the info commands, those for sets apart from the
+// others, and returns only the replies to those commands.
+func (info *AsInfo) requestIsolated(cmds []string) (map[string]string, error) {
+	var sets, others []string
+
+	for _, cmd := range cmds {
+		if strings.HasPrefix(cmd, constStatSet) {
+			sets = append(sets, cmd)
+		} else {
+			others = append(others, cmd)
+		}
+	}
+
+	replies, err := info.RequestInfo(others...)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, cmd := range sets {
+		reply, err := info.RequestInfo(cmd)
+		if err != nil {
+			return nil, err
+		}
+
+		if len(reply) > 1 {
+			info.log.Error(errBrokenSetsReply, "Settings of sets may be missing", "command", cmd)
+		}
+
+		replies[cmd] = reply[cmd]
+	}
+
+	for _, cmd := range cmds {
+		if err := configReplyError(cmd, replies[cmd]); err != nil {
+			return nil, err
+		}
+	}
+
+	return replies, nil
+}
+
+// configReplyError returns the error that the server replied to a request for a
+// part of its config.
+func configReplyError(cmd, reply string) error {
+	isConfig := strings.HasPrefix(cmd, "get-config:") || strings.HasPrefix(cmd, cmdConfigLogging) ||
+		strings.HasPrefix(cmd, cmdConfigRacks)
+
+	// The Community Edition replies "enterprise only", or "enterprise-only".
+	if !isConfig || !IsInfoErrorResponse(reply) || strings.Contains(strings.ToLower(reply), "enterprise") {
+		return nil
+	}
+
+	return fmt.Errorf("%w to %q: %q", errConfigReply, cmd, reply)
+}
+
 func (info *AsInfo) execute(
 	log logr.Logger, rawCmdList []string, m map[string]string,
 	cmdList ...string,
 ) (NodeAsStats, error) {
-	rawMap, err := info.RequestInfo(rawCmdList...)
+	rawMap, err := info.requestIsolated(rawCmdList)
 	if err != nil {
 		return nil, err
 	}
@@ -1321,19 +1369,25 @@ func parseBasicConfigInfo(res, sep string) lib.Stats {
 }
 
 func parseConfigRacksInfo(res string) []lib.Stats {
-	ml := parseIntoListOfMap(res, ";", ":", "=")
-
 	// "racks" command return a list of racks and nodeID per namespace eg:ns=test:rack_1=1A0,1A1:rack_2=2A0,2A1
-	// nodeID take hexadecimal values, so value 12345 is also a valid nodeID. So convert all int values to string values.
-	for idx := range ml {
-		for key, value := range ml[idx] {
-			if v, ok := value.(int64); ok {
-				ml[idx][key] = strconv.FormatInt(v, 10)
+	// nodeID take hexadecimal values, so value 12345, or 1E10, is also a valid nodeID. So keep all values as strings.
+	racks := make([]lib.Stats, 0)
+
+	for item := range strings.SplitSeq(res, ";") {
+		rack := make(lib.Stats)
+
+		for field := range strings.SplitSeq(item, ":") {
+			if key, val, ok := strings.Cut(field, "="); ok {
+				rack[key] = val
 			}
+		}
+
+		if len(rack) > 0 {
+			racks = append(racks, rack)
 		}
 	}
 
-	return ml
+	return racks
 }
 
 // ***************************************************************************
@@ -1871,36 +1925,52 @@ func ParseIntoMap(str, del, sep string) lib.Stats {
 	}
 
 	m := make(lib.Stats)
+	repeated := make(map[string][]string)
 
-	items := strings.Split(str, del)
-	for _, item := range items {
-		if item == "" {
+	for item := range strings.SplitSeq(str, del) {
+		// A value can have sep in it, as in ldap.query-base-dn=dc=example,dc=com.
+		key, val, ok := strings.Cut(item, sep)
+		if !ok {
 			continue
 		}
 
-		kv := strings.Split(item, sep)
-		if len(kv) < 2 {
-			return m
-		}
-
-		if m[kv[0]] != nil {
+		if m[key] != nil {
 			// If key already exists assume it is a list of strings.
 			// This was chosen rather than turning the value into []string to
 			// remove the possibility of two types (string or []string) or of
 			// maintaining a list of fields which could also be strings
-			if strKv0, ok := m[kv[0]].(string); ok {
-				m[kv[0]] = strKv0 + "," + kv[1]
+			if first, ok := m[key].(string); ok {
+				if len(repeated[key]) == 0 {
+					repeated[key] = []string{first}
+				}
+
+				repeated[key] = append(repeated[key], val)
 			}
 		} else {
-			if utils.IsStringField(kv[0]) {
-				m[kv[0]] = kv[1]
+			if utils.IsStringField(key) || isNameField(key) {
+				m[key] = val
 			} else {
-				m[kv[0]] = getParsedValue(kv[1])
+				m[key] = getParsedValue(val)
 			}
 		}
 	}
 
+	for key, values := range repeated {
+		m[key] = strings.Join(values, ",")
+	}
+
 	return m
+}
+
+// isNameField returns true if the value of key is a name, or a list of them. It
+// stays a string even if it looks like a number or a boolean, as "2024" or "t".
+func isNameField(key string) bool {
+	switch key {
+	case "ns", "set", "indexname", constStatNSNames, constStatDCNames:
+		return true
+	default:
+		return strings.HasSuffix(key, ".name")
+	}
 }
 
 // Type should be map[string]interface{} otherwise same map is returned.

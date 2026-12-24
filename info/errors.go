@@ -1,6 +1,15 @@
 package info
 
-import "strings"
+import (
+	"errors"
+	"strings"
+)
+
+var (
+	errConfigReply     = errors.New("the server replied with an error")
+	errTooManyDCs      = errors.New("the server has more XDR datacenters than it can have")
+	errBrokenSetsReply = errors.New("the list of sets is incomplete")
+)
 
 // infoErrPrefix is how the server prefixes a refused info command. The code is
 // omitted when it is the generic "unknown" error, giving "ERROR::<message>".

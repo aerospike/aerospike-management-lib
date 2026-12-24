@@ -11,6 +11,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	aero "github.com/aerospike/aerospike-client-go/v8"
+	ast "github.com/aerospike/aerospike-client-go/v8/types"
 	lib "github.com/aerospike/aerospike-management-lib"
 )
 
@@ -163,7 +164,12 @@ func (s *AsParserTestSuite) TestAsInfoGetAsConfig() {
 			// getCoreInfo() then requests edition (build < 8.1.1 in these cases)
 			s.mockConn.EXPECT().RequestInfo(cmdMetaEdition).Return(editionRespForCore, nil)
 
-			if tc.req != nil {
+			switch {
+			case tc.context == ConfigSetContext: // One request for each namespace.
+				for _, cmd := range tc.req {
+					s.mockConn.EXPECT().RequestInfo(cmd).Return(map[string]string{cmd: tc.resp[cmd]}, nil)
+				}
+			case tc.req != nil:
 				s.mockConn.EXPECT().RequestInfo(tc.req).Return(tc.resp, nil)
 			}
 
@@ -636,7 +642,7 @@ func TestRequestInfoLoginFailure(t *testing.T) {
 	mockConn := NewMockConnection(ctrl)
 	policy := &aero.ClientPolicy{User: "admin"}
 	host := &aero.Host{}
-	loginErr := &aero.AerospikeError{ResultCode: 62}
+	loginErr := &aero.AerospikeError{ResultCode: ast.NETWORK_ERROR} // A refused login isn't retried.
 
 	retries := 2
 	prevRetries := maxInfoRetries
@@ -1355,5 +1361,101 @@ func TestParseStatSetsInfo(t *testing.T) {
 
 	if got := parseStatSetsInfo(res); !reflect.DeepEqual(got, want) {
 		t.Errorf("parseStatSetsInfo() = %v, want %v", got, want)
+	}
+}
+
+// A refused login gets the same answer again, so one is enough.
+func (s *AsParserTestSuite) TestRefusedLoginIsNotRepeated() {
+	attempts := func(code ast.ResultCode) int {
+		count := 0
+		policy := &aero.ClientPolicy{User: "alice"}
+		conn, fact := NewMockConnection(s.ctrl), NewMockConnectionFactory(s.ctrl)
+		fact.EXPECT().NewConnection(policy, gomock.Any()).Return(conn, nil).AnyTimes()
+		conn.EXPECT().IsConnected().Return(false).AnyTimes()
+		conn.EXPECT().Close().AnyTimes()
+		conn.EXPECT().Login(policy).DoAndReturn(func(*aero.ClientPolicy) aero.Error {
+			count++
+			return &aero.AerospikeError{ResultCode: code}
+		}).AnyTimes()
+
+		_, err := NewAsInfoWithConnFactory(logr.Discard(), &aero.Host{}, policy, fact).RequestInfo("build")
+		s.Require().ErrorContains(err, "failed to authenticate user `alice`")
+
+		ae := &aero.AerospikeError{}
+		s.Require().ErrorAs(err, &ae)
+		s.Equal(code, ae.ResultCode)
+
+		return count
+	}
+
+	s.Equal(1, attempts(ast.INVALID_CREDENTIAL))
+	s.Equal(1, attempts(ast.INVALID_USER))
+	s.Equal(1, attempts(ast.ResultCode(93)), "a code that the client doesn't know, for LDAP")
+	s.Equal(maxInfoRetries, attempts(ast.NETWORK_ERROR))
+	s.Equal(maxInfoRetries, attempts(ast.TIMEOUT))
+}
+
+func TestParseIntoMap(t *testing.T) {
+	testCases := map[string]struct {
+		input string
+		want  lib.Stats
+	}{
+		"the separator in a value": {
+			input: "ldap.query-base-dn=dc=example,dc=com;ldap.server=ldap://a",
+			want:  lib.Stats{"ldap.query-base-dn": "dc=example,dc=com", "ldap.server": "ldap://a"},
+		},
+		"an item without a separator": {
+			input: "a=x;junk;b=y",
+			want:  lib.Stats{"a": "x", "b": "y"},
+		},
+		"names that look like other types": {
+			input: "ns=t;set=2024;tls[0].name=f;dcs=1;port=3000;on=true",
+			want: lib.Stats{
+				"ns": "t", "set": "2024", "tls[0].name": "f", "dcs": "1", "port": int64(3000), "on": true,
+			},
+		},
+		"a repeated key": {
+			input: "a=x;a=y;b=1;a=z;b=2",
+			want:  lib.Stats{"a": "x,y,z", "b": int64(1)},
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			if got := ParseIntoMap(tc.input, ";", "="); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseConfigRacksInfoKeepsNodeIDs(t *testing.T) {
+	want := []lib.Stats{{"ns": "test", "rack_1": "1E10", "rack_2": "0012"}, {"ns": "1", "rack_0": "2A0,2A1"}}
+	if got := parseConfigRacksInfo("ns=test:rack_1=1E10:rack_2=0012;ns=1:rack_0=2A0,2A1;"); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// An error isn't a part of the config without settings.
+func (s *AsParserTestSuite) TestConfigReplyError() {
+	for cmd, reply := range map[string]string{
+		"get-config:context=security":          "ERROR:81:role violation",
+		"get-config:context=namespace;id=test": "error:4:bad",
+		"log/0":                                "ERROR::unknown",
+		"racks:":                               "ERROR:4:bad",
+	} {
+		s.mockConn.EXPECT().RequestInfo(cmd).Return(map[string]string{cmd: reply}, nil)
+
+		_, err := s.asinfo.requestIsolated([]string{cmd})
+		s.Require().ErrorIs(err, errConfigReply, cmd)
+		s.Require().ErrorContains(err, cmd)
+	}
+
+	for cmd, reply := range map[string]string{
+		"racks:":                      "ERROR:25:enterprise only",
+		"get-config:context=security": "",
+		"statistics":                  "ERROR:4:bad",
+	} {
+		s.Require().NoError(configReplyError(cmd, reply), cmd)
 	}
 }
