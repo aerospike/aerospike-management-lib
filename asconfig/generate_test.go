@@ -80,6 +80,7 @@ func (s *GenerateUnitTestSuite) TestGenerate() {
 		security57AllDefaultsTC,
 		xdrDefaultsTC,
 		shadowDeviceIssueTC,
+		unsetValuesTC,
 	}
 
 	for _, tc := range testCases {
@@ -2250,6 +2251,54 @@ var shadowDeviceIssueTC = GenerateTC{
 						"enable-index": true,
 					},
 				},
+			},
+		},
+	},
+}
+
+// The server reports 0 for a setting that isn't set or doesn't apply, even where
+// its config file doesn't allow 0. mrt-duration only applies with strong
+// consistency, and its schema default is 10.
+var unsetValuesTC = GenerateTC{
+	"values reported as 0 where the config file does not allow 0",
+	true, // removeDefaults
+	Conf{ // allConfigs
+		"namespaces": Conf{
+			"ap": Conf{
+				"replication-factor": 1,
+				"mrt-duration":       0, // Below the minimum: not set.
+				"migrate-sleep":      0, // Allowed, and not the default: set.
+			},
+			"sc": Conf{
+				"replication-factor": 1,
+				"strong-consistency": true,
+				"mrt-duration":       20,
+			},
+			"sc-default": Conf{
+				"replication-factor": 1,
+				"strong-consistency": true,
+				"mrt-duration":       10,
+			},
+		},
+	},
+	Conf{"metadata": Conf{"asd_build": "8.2.1.0"}},
+	Conf{ // expected
+		"namespaces": []Conf{
+			{
+				"name":               "ap",
+				"replication-factor": 1,
+				"migrate-sleep":      0,
+			},
+			{
+				"name":               "sc",
+				"replication-factor": 1,
+				"strong-consistency": true,
+				"mrt-duration":       20,
+			},
+			{
+				"name":               "sc-default",
+				"replication-factor": 1,
+				"strong-consistency": true,
 			},
 		},
 	},

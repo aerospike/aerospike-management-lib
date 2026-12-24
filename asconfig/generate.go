@@ -854,6 +854,7 @@ func (s *removeDefaultsStep) execute(conf Conf) error {
 	flatSchema := conf[flatSchemaKey].(map[string]interface{})
 	nFlatSchema := conf[normFlatSchemaKey].(map[string]interface{})
 	defaults := getDefaultSchema(flatSchema)
+	nonZero := getNonZeroSchema(flatSchema)
 
 	// "logging.<file>" -> "log-level" -> list of contexts with that level
 	// We will use this to find the most common log level in order to replace
@@ -898,6 +899,15 @@ func (s *removeDefaultsStep) execute(conf Conf) error {
 		}
 
 		normalizedKey := namedRe.ReplaceAllString(key, "_")
+
+		// Where the config file doesn't allow 0, the server reports 0 for a
+		// setting that isn't set, and refuses to start with it. That's usually
+		// the default too, but not for mrt-duration, which defaults to 10 and
+		// is 0 in a namespace without strong consistency.
+		if isZero(value) && nonZero.Contains(normalizedKey) {
+			delete(flatConf, key)
+			continue
+		}
 
 		if defVal, ok := defaults[normalizedKey]; ok {
 			if compareDefaults(s.log, defVal, value) {

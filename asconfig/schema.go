@@ -22,6 +22,7 @@ var schemas map[string]string
 var validVersionRe = regexp.MustCompile(`(\d+\.){2}\d+`)
 var defRegex = regexp.MustCompile("(.*).default$")
 var dynRegex = regexp.MustCompile("(.*).dynamic$")
+var minRegex = regexp.MustCompile("(.*)[.]minimum$")
 var reqRegex = regexp.MustCompile(`(.*?)\.?required$`)
 
 // var storageRegex = regexp.MustCompile("(.*).storage-engine$")
@@ -157,6 +158,55 @@ func normalizeFlatSchema(flatSchema map[string]interface{}) map[string]interface
 	}
 
 	return normMap
+}
+
+// getNonZeroSchema returns the settings that the config file does not allow to
+// be 0: those with a minimum above 0, in each "oneOf" or "anyOf" that has one.
+func getNonZeroSchema(flatSchema map[string]interface{}) sets.Set[string] {
+	nonZero := sets.NewSet[string]()
+	zeroAllowed := sets.NewSet[string]()
+
+	for k, v := range flatSchema {
+		if !minRegex.MatchString(k) {
+			continue
+		}
+
+		key := minRegex.ReplaceAllString(removeJSONSpecKeywords(k), "${1}")
+
+		if isPositive(v) {
+			nonZero.Add(key)
+		} else {
+			zeroAllowed.Add(key)
+		}
+	}
+
+	return nonZero.Difference(zeroAllowed)
+}
+
+func isPositive(v interface{}) bool {
+	switch v := v.(type) {
+	case int64:
+		return v > 0
+	case uint64:
+		return v > 0
+	case float64:
+		return v > 0
+	default:
+		return false
+	}
+}
+
+func isZero(v interface{}) bool {
+	switch v := v.(type) {
+	case int64:
+		return v == 0
+	case uint64:
+		return v == 0
+	case float64:
+		return v == 0
+	default:
+		return false
+	}
 }
 
 // getDynamicSchema return the map of values which are dynamic
