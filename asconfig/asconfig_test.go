@@ -850,6 +850,129 @@ func (s *AsConfigTestSuite) TestOrderByMemoryLimitValidation() {
 	}
 }
 
+// An empty section below another one is a config like any other, in both formats.
+func (s *AsConfigTestSuite) TestEmptyNestedSections() {
+	const (
+		yamlConf = `
+service:
+  cluster-name: test
+logging:
+  - name: console
+    any: info
+security:
+  log: {}
+network:
+  service:
+    port: 3000
+  heartbeat:
+    mode: mesh
+    port: 3002
+  fabric:
+    port: 3001
+namespaces:
+  - name: ns.1
+    replication-factor: 2
+    geo2dsphere-within: {}
+    storage-engine:
+      type: memory
+      data-size: 1073741824
+`
+		dotConf = `
+service {
+    cluster-name test
+}
+logging {
+    console {
+        context any info
+    }
+}
+security {
+    log {
+    }
+}
+network {
+    service {
+        port 3000
+    }
+    heartbeat {
+        mode mesh
+        port 3002
+    }
+    fabric {
+        port 3001
+    }
+}
+namespace ns.1 {
+    replication-factor 2
+    geo2dsphere-within {
+    }
+    storage-engine memory {
+        data-size 1G
+    }
+}
+`
+	)
+
+	for format, src := range map[Format]string{YAML: yamlConf, AeroConfig: dotConf} {
+		s.Run(string(format), func() {
+			conf, err := NewASConfigFromBytes(logr.Discard(), []byte(src), format)
+			s.Require().NoError(err)
+
+			valid, vErrs, err := conf.IsValid(logr.Discard(), "8.1.0")
+			s.Require().NoError(err)
+			s.Empty(vErrs)
+			s.True(valid)
+
+			expanded := *conf.ToMap()
+			s.Equal(Conf{"log": Conf{}}, expanded["security"])
+			s.Equal(Conf{}, expanded["namespaces"].([]Conf)[0]["geo2dsphere-within"])
+			s.NotContains(expanded, "security.log")
+
+			// Neither sets anything, so neither is written.
+			written := conf.ToConfFile()
+			s.Contains(written, "\nsecurity {\n}\n")
+			s.NotContains(written, "geo2dsphere-within")
+		})
+	}
+}
+
+// Sections next to and inside an empty one are kept.
+func (s *AsConfigTestSuite) TestExpandEmptySections() {
+	flat := Conf{
+		"security":                             Conf{},
+		"security.ldap":                        Conf{},
+		"security.log.report-violation":        true,
+		"mod-lua":                              Conf{},
+		"namespaces.{a.b}.<index>":             0,
+		"namespaces.{a.b}.name":                "a.b",
+		"namespaces.{a.b}.geo2dsphere-within":  Conf{},
+		"namespaces.{a.b}.storage-engine.type": "memory",
+		"namespaces.{a.b}.sets.{s}.<index>":    0,
+		"namespaces.{a.b}.sets.{s}.name":       "s",
+		"network.service.port":                 3000,
+		"network.heartbeat":                    Conf{},
+	}
+
+	s.Equal(Conf{
+		"security": Conf{"ldap": Conf{}, "log": Conf{"report-violation": true}},
+		"mod-lua":  Conf{},
+		"namespaces": []Conf{{
+			"name":               "a.b",
+			"geo2dsphere-within": Conf{},
+			"storage-engine":     Conf{"type": "memory"},
+			"sets":               []Conf{{"name": "s"}},
+		}},
+		"network": Conf{"service": Conf{"port": 3000}, "heartbeat": Conf{}},
+	}, expandConf(logr.Discard(), &flat, sep))
+}
+
+// The server turns security and LDAP on when their sections are there.
+func (s *AsConfigTestSuite) TestWriteEmptySections() {
+	conf, err := NewMapAsConfig(logr.Discard(), Conf{"security": Conf{"ldap": Conf{}, "log": Conf{}}})
+	s.Require().NoError(err)
+	s.Equal("\nsecurity {\n\n    ldap {\n    }\n}\n", conf.ToConfFile())
+}
+
 func TestAsConfigTestSuiteSuite(t *testing.T) {
 	suite.Run(t, new(AsConfigTestSuite))
 }
