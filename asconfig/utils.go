@@ -302,7 +302,8 @@ func getContainedName(log logr.Logger, fullKey, context string) (
 }
 
 // SplitKey splits key by using sep
-// it ignores sep inside sectionNameStartChar and sectionNameEndChar
+// it ignores sep inside sectionNameStartChar and sectionNameEndChar.
+// A name can have a sectionNameEndChar in it, other than right before sep.
 func SplitKey(log logr.Logger, key, sep string) []string {
 	sepRunes := []rune(sep)
 	if len(sepRunes) > 1 {
@@ -311,10 +312,21 @@ func SplitKey(log logr.Logger, key, sep string) []string {
 	}
 
 	openBracket := 0
+	inName := false // the part starts with sectionNameStartChar
+
+	var prev rune // 0 at the start of a part
+
 	f := func(c rune) bool {
-		if c == sepRunes[0] && openBracket == 0 {
+		if c == sepRunes[0] && openBracket <= 0 && (!inName || prev == SectionNameEndChar) {
+			openBracket, inName, prev = 0, false, 0
 			return true
 		}
+
+		if prev == 0 {
+			inName = c == SectionNameStartChar
+		}
+
+		prev = c
 
 		switch c {
 		case SectionNameStartChar:
