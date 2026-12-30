@@ -973,6 +973,62 @@ func (s *AsConfigTestSuite) TestWriteEmptySections() {
 	s.Equal("\nsecurity {\n\n    ldap {\n    }\n}\n", conf.ToConfFile())
 }
 
+// The logging section is optional.
+func (s *AsConfigTestSuite) TestLoggingSection() {
+	const rest = `
+service {
+    cluster-name test
+}
+network {
+    service {
+        port 3000
+    }
+    heartbeat {
+        mode mesh
+        port 3002
+    }
+    fabric {
+        port 3001
+    }
+}
+namespace test {
+    replication-factor 2
+    storage-engine memory {
+        data-size 1G
+    }
+}
+`
+
+	testCases := []struct {
+		name, logging string
+		expected      any // nil if the config has no logging.
+	}{
+		{name: "none"},
+		{name: "empty", logging: "logging {\n}\n"},
+		{
+			name:     "one sink",
+			logging:  "logging {\n    console {\n        context any info\n    }\n}\n",
+			expected: []Conf{{"name": "console", "any": "info"}},
+		},
+	}
+
+	for _, tc := range testCases {
+		s.Run(tc.name, func() {
+			conf, err := NewASConfigFromBytes(logr.Discard(), []byte(tc.logging+rest), AeroConfig)
+			s.Require().NoError(err)
+
+			valid, vErrs, err := conf.IsValid(logr.Discard(), "8.1.0")
+			s.Require().NoError(err)
+			s.Empty(vErrs)
+			s.True(valid)
+
+			logging, ok := (*conf.ToMap())["logging"]
+			s.Equal(tc.expected != nil, ok)
+			s.Equal(tc.expected, logging)
+		})
+	}
+}
+
 func TestAsConfigTestSuiteSuite(t *testing.T) {
 	suite.Run(t, new(AsConfigTestSuite))
 }
