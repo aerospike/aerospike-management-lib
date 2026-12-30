@@ -147,13 +147,13 @@ func expandConfMap(log logr.Logger, input *Conf, sep string) Conf {
 
 	for _, k := range keys {
 		v := (*input)[k]
-		switch v := v.(type) {
-		case Conf:
-			m[k] = expandConfMap(log, &v, sep)
 
-		default:
-			expandKey(log, m, SplitKey(log, k, sep), v)
+		// flattenConf keeps an empty section as a Conf, under its flat key.
+		if section, ok := v.(Conf); ok {
+			v = expandConfMap(log, &section, sep)
 		}
+
+		expandKey(log, m, SplitKey(log, k, sep), v)
 	}
 
 	return m

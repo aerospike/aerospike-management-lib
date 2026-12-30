@@ -160,8 +160,9 @@ func writeSection(
 		return
 	}
 
-	// Skip if no entry for the list.
-	if len(m) == 0 && !strings.EqualFold(section, "security") {
+	// An empty section sets nothing, except that security and its ldap section
+	// turn something on by being there.
+	if len(m) == 0 && !strings.EqualFold(section, "security") && !strings.EqualFold(section, "ldap") {
 		return
 	}
 

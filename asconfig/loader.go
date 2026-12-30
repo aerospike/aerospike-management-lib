@@ -91,8 +91,9 @@ func loadAsConf(log logr.Logger, src []byte) (*AsConfig, error) {
 	// so we modify the map here to match that format
 	cmap := *c.ToMap()
 
-	// revert the mutation happened in logging section
-	logging := lib.DeepCopy(cmap[info.ConfigLoggingContext])
+	// keep the logging section, if there is one, to revert its mutation
+	logging, hasLogging := cmap[info.ConfigLoggingContext]
+	logging = lib.DeepCopy(logging)
 
 	if err = mutateMap(cmap, []mapping{
 		typedContextsToObject,
@@ -101,7 +102,9 @@ func loadAsConf(log logr.Logger, src []byte) (*AsConfig, error) {
 		return nil, fmt.Errorf("failed to mutate config map: %w", err)
 	}
 
-	cmap[info.ConfigLoggingContext] = lib.DeepCopy(logging)
+	if hasLogging {
+		cmap[info.ConfigLoggingContext] = logging
+	}
 
 	c, err = NewMapAsConfig(
 		log,
