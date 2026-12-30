@@ -54,7 +54,7 @@ func confIsValid(log logr.Logger, flatConf *Conf, ver string) (bool, []*Validati
 		return false, nil, err
 	}
 
-	vErrs = append(vErrs, unwritable(flatConf)...)
+	vErrs = append(vErrs, textErrs(flatConf)...)
 
 	if result.Valid() && len(vErrs) == 0 {
 		return true, nil, nil

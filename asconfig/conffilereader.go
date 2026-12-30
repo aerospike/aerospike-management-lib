@@ -301,6 +301,10 @@ func (p *confParser) process(conf Conf) (Conf, error) {
 			continue
 		}
 
+		if err := p.checkNamespaceLine(p.scanner.Text()); err != nil {
+			return nil, err
+		}
+
 		tok := strings.Split(line, " ")
 
 		// End of Section
@@ -331,6 +335,36 @@ func (p *confParser) process(conf Conf) (Conf, error) {
 	}
 
 	return conf, nil
+}
+
+// checkNamespaceLine returns an error if a space or a '#' cuts the name of a
+// namespace short. The server ignores what follows them.
+func (p *confParser) checkNamespaceLine(line string) error {
+	words := strings.Fields(line)
+	if len(words) < 2 || words[0] != keyNamespace {
+		return nil
+	}
+
+	var name []string
+
+	for _, word := range words[1:] {
+		// The section starts here, or a comment.
+		if word == "{" || strings.HasPrefix(word, "{#") || strings.HasPrefix(word, "#") {
+			break
+		}
+
+		name = append(name, word)
+
+		if strings.Contains(word, "#") {
+			break
+		}
+	}
+
+	if len(name) > 1 || strings.Contains(strings.Join(name, ""), "#") {
+		return p.errorf("%s", namespaceNameProblem(strings.Join(name, " ")))
+	}
+
+	return nil
 }
 
 func (p *confParser) processLine(tok []string, conf Conf) error {

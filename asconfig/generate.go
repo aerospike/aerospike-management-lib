@@ -24,7 +24,9 @@ const (
 // namespaceRe is a regular expression used to match and extract namespace configurations from the config file.
 var namespaceRe = regexp.MustCompile(fmt.Sprintf(`(^namespaces\%s)(.+?)(\%s.+)`, sep, sep))
 var indexedRe = regexp.MustCompile(`(.+)\[(\d+)\](.*)`)
-var namedRe = regexp.MustCompile("({.+?})")
+
+// A name can have a '}' in it, so it ends at one that ends a part of the key.
+var namedRe = regexp.MustCompile(fmt.Sprintf(`({.+?})(\%s|$)`, sep))
 var securityRe = regexp.MustCompile(fmt.Sprintf(`^security\%s+`, sep))
 
 // ConfGetter is an interface that defines methods for retrieving configurations.
@@ -391,6 +393,11 @@ func (s *dropUnwritableSetsStep) execute(conf Conf) error {
 	namespaces, _ := conf[info.ConstConfigs].(Conf)["namespaces"].(Conf)
 
 	for ns, nsConf := range namespaces {
+		// The namespace is there already, so it stays in the config.
+		if problem := namespaceNameProblem(ns); problem != "" {
+			s.log.Error(errNamespaceName, "Validation refuses the generated config", "reason", problem)
+		}
+
 		nsConf, _ := nsConf.(Conf)
 		sets, _ := nsConf[info.ConfigSetContext].(Conf)
 
@@ -748,7 +755,7 @@ func (s *transformKeyValuesStep) execute(conf Conf) error {
 		}
 
 		nFlatSchema := conf[normFlatSchemaKey].(map[string]interface{})
-		normalizedKey := namedRe.ReplaceAllString(key, "_")
+		normalizedKey := namedRe.ReplaceAllString(key, "_$2")
 
 		if _, ok := nFlatSchema[normalizedKey+sep+"default"]; !ok && !isInternalField(normalizedKey) {
 			// Value is not found in schemas. Must be invalid config
@@ -949,7 +956,7 @@ func (s *removeDefaultsStep) execute(conf Conf) error {
 			continue
 		}
 
-		normalizedKey := namedRe.ReplaceAllString(key, "_")
+		normalizedKey := namedRe.ReplaceAllString(key, "_$2")
 
 		// Where the config file doesn't allow 0, the server reports 0 for a
 		// setting that isn't set, and refuses to start with it. That's usually

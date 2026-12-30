@@ -3,6 +3,7 @@ package asconfig
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -10,6 +11,7 @@ import (
 
 var (
 	errUnwritable     = errors.New("a config file can't have this")
+	errNamespaceName  = errors.New("the name of a namespace has a character that causes trouble")
 	errServerReply    = errors.New("unexpected reply from the server")
 	errDuplicateIndex = errors.New("two items have the same place in a list")
 )
@@ -31,6 +33,76 @@ func (cfg *AsConfig) CheckConfFile() error {
 	return errors.Join(errs...)
 }
 
+// textErrs returns what validation refuses in the names and values of a config,
+// apart from the schema.
+func textErrs(flatConf *Conf) []*ValidationErr {
+	vErrs := namespaceNameErrs(flatConf)
+	named := len(vErrs)
+
+	for _, vErr := range unwritable(flatConf) {
+		// One error is enough for a name.
+		if !slices.ContainsFunc(vErrs[:named], func(e *ValidationErr) bool { return e.Field == vErr.Field }) {
+			vErrs = append(vErrs, vErr)
+		}
+	}
+
+	return vErrs
+}
+
+func namespaceNameErrs(flatConf *Conf) []*ValidationErr {
+	var vErrs []*ValidationErr
+
+	for _, key := range sortKeys(*flatConf) {
+		name, ok := (*flatConf)[key].(string)
+		if !ok || !isNamespaceName(key, name) {
+			continue
+		}
+
+		if problem := namespaceNameProblem(name); problem != "" {
+			vErr := unwritableErr(key, problem)
+			vErr.ErrType = "namespace_name"
+			vErrs = append(vErrs, vErr)
+		}
+	}
+
+	return vErrs
+}
+
+// isNamespaceName returns whether key, which has the value name, is the name of
+// a namespace.
+func isNamespaceName(key, name string) bool {
+	section, ok := strings.CutSuffix(key, sep+string(SectionNameStartChar)+name+string(SectionNameEndChar)+sep+KeyName)
+	if !ok {
+		return false
+	}
+
+	section = section[strings.LastIndex(section, sep)+1:]
+
+	return section == keyNamespace || section == PluralOf(keyNamespace)
+}
+
+// namespaceNameProblem returns the first character in the name of a namespace
+// that the server accepts, but that causes trouble later. Clients and info
+// commands use most of these as separators, and a config file ends the name at a
+// space or a '#'.
+func namespaceNameProblem(name string) string {
+	i := strings.IndexAny(name, ":;|/} #")
+	if i < 0 {
+		return ""
+	}
+
+	char := "a '" + name[i:i+1] + "'"
+	if name[i] == ' ' {
+		char = "a space"
+	}
+
+	if strings.ContainsFunc(name, unicode.IsControl) {
+		name = strings.Trim(strconv.Quote(name), `"`)
+	}
+
+	return fmt.Sprintf("namespace '%s': the name can't have %s", name, char)
+}
+
 // unwritable returns what a config file can't have. The errors leave out the
 // values.
 func unwritable(flatConf *Conf) []*ValidationErr {
@@ -43,6 +115,11 @@ func unwritable(flatConf *Conf) []*ValidationErr {
 			problem := valueProblem(name, value)
 			if name == KeyName {
 				problem = nameProblem(value)
+
+				// SplitKey can tell this from the end of the name.
+				if isNamespaceName(key, value) && !strings.Contains(value+sep, string(SectionNameEndChar)+sep) {
+					problem = nameProblem(strings.ReplaceAll(value, string(SectionNameEndChar), "_"))
+				}
 			}
 
 			if problem != "" {
