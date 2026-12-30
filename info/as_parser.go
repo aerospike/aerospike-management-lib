@@ -821,19 +821,23 @@ func (info *AsInfo) createXDRConfigCmdList(m map[string]string) ([]string, error
 			return cmdList, err
 		}
 
-		var nsNames []string
-
-		dcConfig := ParseIntoMap(resp[cmdConfigDC+dc], ";", "=")
-		if rawNames, ok := dcConfig[constStatNSNames].(string); ok {
-			nsNames = strings.Split(rawNames, ",")
-		}
-
 		m = mergeDicts(m, resp)
 
-		cmdList = append(cmdList, info.createDCNamespaceConfigCmdList(dc, nsNames...)...)
+		cmdList = append(cmdList, info.createDCNamespaceConfigCmdList(dc, dcNamespaces(resp[cmdConfigDC+dc])...)...)
 	}
 
 	return cmdList, nil
+}
+
+// dcNamespaces returns the names of the namespaces in the config of a DC. A DC without
+// any has an empty list.
+func dcNamespaces(config string) []string {
+	names, _ := ParseIntoMap(config, ";", "=")[constStatNSNames].(string)
+	if names == "" {
+		return nil
+	}
+
+	return strings.Split(names, ",")
 }
 
 // createDCConfigCmdList creates get-config command for DC

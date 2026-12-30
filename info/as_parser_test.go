@@ -1459,3 +1459,16 @@ func (s *AsParserTestSuite) TestConfigReplyError() {
 		s.Require().NoError(configReplyError(cmd, reply), cmd)
 	}
 }
+
+// TestDCWithoutNamespaces has a DC that ships nothing yet. There is no namespace to ask for.
+func TestDCWithoutNamespaces(t *testing.T) {
+	info := &AsInfo{}
+	if got := info.createDCNamespaceConfigCmdList("dc1", dcNamespaces("auth-mode=none;namespaces=")...); len(got) != 0 {
+		t.Errorf("got %q", got)
+	}
+
+	got := info.createDCNamespaceConfigCmdList("dc1", dcNamespaces("namespaces=a,b;period-ms=100")...)
+	if len(got) != 2 || got[1] != "get-config:context=xdr;dc=dc1;namespace=b" {
+		t.Errorf("got %q", got)
+	}
+}
