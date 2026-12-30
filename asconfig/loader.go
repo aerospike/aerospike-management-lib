@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/go-logr/logr"
-	"gopkg.in/yaml.v3"
 
 	lib "github.com/aerospike/aerospike-management-lib"
 	"github.com/aerospike/aerospike-management-lib/info"
@@ -56,9 +55,7 @@ func NewASConfigFromBytes(log logr.Logger, src []byte, srcFmt Format) (*AsConfig
 }
 
 func loadYAML(log logr.Logger, src []byte) (*AsConfig, error) {
-	var data map[string]any
-
-	err := yaml.Unmarshal(src, &data)
+	data, err := readYAML(src)
 	if err != nil {
 		return nil, err
 	}

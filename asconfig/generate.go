@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -60,6 +61,7 @@ func GenerateConf(log logr.Logger, confGetter ConfGetter, removeDefaults bool) (
 		newServerVersionCheckStep(log, isSupportedGenerateVersion),
 		newGetFlatSchemaStep(log),
 		newRenameLoggingContextsStep(log),
+		newDropUnwritableSetsStep(log),
 		newFlattenConfStep(log),
 		newCopyEffectiveRackIDStep(log),
 		newRemoveSecurityIfDisabledStep(log),
@@ -234,7 +236,7 @@ func (s *ServerVersionCheckStep) execute(conf Conf) error {
 
 	if !isSupported {
 		s.log.V(-1).Info("Unsupported server version", "version", build)
-		return fmt.Errorf("unsupported version: %s", build)
+		return fmt.Errorf("unsupported version: %q", build)
 	}
 
 	return nil
@@ -253,7 +255,7 @@ func newCopyEffectiveRackIDStep(log logr.Logger) *copyEffectiveRackIDStep {
 }
 
 // rackRegex is a regular expression used to match and extract rack IDs.
-var rackRegex = regexp.MustCompile(`rack_(\d+)`)
+var rackRegex = regexp.MustCompile(`^rack_(\d+)$`)
 
 // execute copies the effective rack-id to rack-id in the config.
 func (s *copyEffectiveRackIDStep) execute(conf Conf) error {
@@ -269,32 +271,32 @@ func (s *copyEffectiveRackIDStep) execute(conf Conf) error {
 	nodeID := conf[info.ConstMetadata].(Conf)["node_id"].(string)
 
 	for _, rackInfo := range effectiveRacks {
-		ns := rackInfo["ns"].(string)
-
-		// Remove the ns key from the rack info as it is no longer needed
-		// Keeping it will cause an error while finding the rack id when ns name contains nodeID
-		delete(rackInfo, "ns")
+		ns, ok := rackInfo["ns"].(string)
+		if !ok {
+			return fmt.Errorf("%w: a rack without a namespace", errServerReply)
+		}
 
 		// For this ns find which rack this node belongs to
-		for rack, nodesStr := range rackInfo {
-			if !strings.Contains(nodesStr.(string), nodeID) {
+		for rack, nodes := range rackInfo {
+			if rack == "ns" {
 				continue
 			}
 
-			rackIDStr := rackRegex.FindStringSubmatch(rack)[1]
-			if rackIDStr == "" {
-				err := fmt.Errorf("unable to find rack id for rack %s", rack)
-				s.log.V(-1).Error(err, "Error copying effective rack-id to rack-id")
-
-				return err
+			nodeIDs, _ := nodes.(string)
+			if !slices.ContainsFunc(strings.Split(nodeIDs, ","), func(id string) bool {
+				return strings.EqualFold(id, nodeID)
+			}) {
+				continue
 			}
 
-			rackID, err := strconv.ParseInt(rackIDStr, 10, 64) // Matches what is found in info/as_parser.go
-			if err != nil {
-				err := fmt.Errorf("unable to convert rack id %s to int", rackIDStr)
-				s.log.V(-1).Error(err, "Error copying effective rack-id to rack-id")
+			match := rackRegex.FindStringSubmatch(rack)
+			if match == nil {
+				return fmt.Errorf("%w: unable to find rack id for rack %q", errServerReply, rack)
+			}
 
-				return err
+			rackID, err := strconv.ParseInt(match[1], 10, 64) // Matches what is found in info/as_parser.go
+			if err != nil {
+				return fmt.Errorf("%w: unable to convert rack id %q to int", errServerReply, match[1])
 			}
 
 			// Copy effective rack-id over the ns config
@@ -341,7 +343,7 @@ func (s *renameKeysStep) execute(conf Conf) error {
 				newLoggingEntries[constLoggingConsole] = value
 
 				delete(logging, key)
-			} else if !strings.HasSuffix(key, ".log") {
+			} else if isSyslogPath(key) {
 				newLoggingEntries[constLoggingSyslog] = v
 				syslog := newLoggingEntries[constLoggingSyslog].(Conf)
 				syslog["path"] = key
@@ -355,6 +357,49 @@ func (s *renameKeysStep) execute(conf Conf) error {
 
 	for key, value := range newLoggingEntries {
 		logging[key] = value
+	}
+
+	return nil
+}
+
+// isSyslogPath returns whether a log sink is syslog rather than a file. The
+// server reports only the path of either.
+func isSyslogPath(path string) bool {
+	for _, dir := range []string{"/dev/", "/run/", "/var/run/"} {
+		if strings.HasPrefix(path, dir) && !strings.HasSuffix(path, ".log") {
+			return true
+		}
+	}
+
+	return false
+}
+
+// dropUnwritableSetsStep is a pipeline step that leaves out the sets whose
+// names a config file can't have.
+type dropUnwritableSetsStep struct {
+	log logr.Logger
+}
+
+func newDropUnwritableSetsStep(log logr.Logger) *dropUnwritableSetsStep {
+	return &dropUnwritableSetsStep{
+		log: log,
+	}
+}
+
+// execute drops the sets.
+func (s *dropUnwritableSetsStep) execute(conf Conf) error {
+	namespaces, _ := conf[info.ConstConfigs].(Conf)["namespaces"].(Conf)
+
+	for ns, nsConf := range namespaces {
+		nsConf, _ := nsConf.(Conf)
+		sets, _ := nsConf[info.ConfigSetContext].(Conf)
+
+		for name := range sets {
+			if problem := nameProblem(name); problem != "" {
+				s.log.Error(errUnwritable, "Left out a set", "namespace", ns, "set", strconv.Quote(name), "reason", problem)
+				delete(sets, name)
+			}
+		}
 	}
 
 	return nil
@@ -612,9 +657,15 @@ func (s *transformKeyValuesStep) execute(conf Conf) error {
 		key = renameServerResponseKey(key)
 
 		if nsMatch := namespaceRe.FindStringSubmatch(key); nsMatch != nil {
-			if nsMatch[3] == sep+"strong-consistency" && value.(bool) {
-				ns := nsMatch[2]
-				scNamespaces = append(scNamespaces, ns)
+			if nsMatch[3] == sep+"strong-consistency" {
+				enabled, ok := value.(bool)
+				if !ok {
+					return fmt.Errorf("%w: strong-consistency is not a boolean", errServerReply)
+				}
+
+				if enabled {
+					scNamespaces = append(scNamespaces, nsMatch[2])
+				}
 			}
 		}
 

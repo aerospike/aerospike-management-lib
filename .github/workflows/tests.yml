@@ -10,6 +10,9 @@ on:
       - master
   workflow_call:
 
+permissions:
+  contents: read
+
 jobs:
   tests:
     runs-on: ubuntu-latest
