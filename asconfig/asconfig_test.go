@@ -3,6 +3,7 @@ package asconfig
 import (
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -971,6 +972,69 @@ func (s *AsConfigTestSuite) TestWriteEmptySections() {
 	conf, err := NewMapAsConfig(logr.Discard(), Conf{"security": Conf{"ldap": Conf{}, "log": Conf{}}})
 	s.Require().NoError(err)
 	s.Equal("\nsecurity {\n\n    ldap {\n    }\n}\n", conf.ToConfFile())
+}
+
+// From 5.7.0 on, the server doesn't start with an empty ldap section.
+func (s *AsConfigTestSuite) TestEmptyLDAPSection() {
+	const rest = `
+service {
+    cluster-name test
+}
+network {
+    service {
+        port 3000
+    }
+    heartbeat {
+        mode mesh
+        port 3002
+    }
+    fabric {
+        port 3001
+    }
+}
+namespace test {
+    replication-factor 2
+    storage-engine device {
+        file /opt/aerospike/data/test.dat
+        filesize 1G
+    }
+}
+`
+
+	testCases := []struct {
+		name, version, security string
+		valid                   bool
+	}{
+		{"empty", "8.2.0", "security {\n ldap {\n }\n}\n", false},
+		{"empty, next to others", "8.2.0", "security {\n enable-quotas true\n ldap {\n }\n log {\n }\n}\n", false},
+		{"empty, first version", "5.7.0", "security {\n ldap {\n }\n}\n", false},
+		{"not empty", "8.2.0", "security {\n ldap {\n  server ldap://a\n }\n}\n", true},
+		{"no ldap", "8.2.0", "security {\n}\n", true},
+		// enable-ldap turned LDAP on.
+		{"empty, before", "5.6.0", "security {\n ldap {\n }\n}\n", true},
+	}
+
+	for _, tc := range testCases {
+		s.Run(tc.name, func() {
+			conf, err := NewASConfigFromBytes(logr.Discard(), []byte(tc.security+rest), AeroConfig)
+			s.Require().NoError(err)
+
+			valid, vErrs, err := conf.IsValid(logr.Discard(), tc.version)
+
+			// The other settings aren't valid for every version.
+			vErrs = slices.DeleteFunc(vErrs, func(v *ValidationErr) bool { return v.Context != "(root).security.ldap" })
+
+			if tc.valid {
+				s.Empty(vErrs)
+				return
+			}
+
+			s.False(valid)
+			s.Require().ErrorIs(err, ErrConfigSchema)
+			s.Require().Len(vErrs, 1)
+			s.Equal("required", vErrs[0].ErrType)
+		})
+	}
 }
 
 // The logging section is optional.
