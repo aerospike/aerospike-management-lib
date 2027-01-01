@@ -16,10 +16,15 @@ import (
 
 var errYAML = errors.New("invalid yaml config")
 
-// readYAML reads a config in YAML. What toConf and flattenConf would leave out or
-// change is an error.
-func readYAML(src []byte) (map[string]any, error) {
+// readYAML reads a config in YAML. If strict, what toConf and flattenConf would leave out
+// or change is an error.
+func readYAML(src []byte, strict bool) (map[string]any, error) {
 	var data map[string]any
+
+	if !strict {
+		err := yaml.Unmarshal(src, &data)
+		return data, err
+	}
 
 	decoder := yaml.NewDecoder(bytes.NewReader(src))
 	if err := decoder.Decode(&data); err != nil && !errors.Is(err, io.EOF) {

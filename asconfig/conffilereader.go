@@ -67,12 +67,14 @@ const (
 	maxDepth = 16
 )
 
-// confParser reads a config file. Whatever it can't read is an error,
-// which has the number of the line and not what is in it.
+// confParser reads a config file. An error has the number of the line and not what is in
+// it. If strict, whatever it can't read is an error. Otherwise, it leaves out much of that.
 type confParser struct {
 	scanner *bufio.Scanner
+	log     logr.Logger
 	line    int
 	depth   int
+	strict  bool
 }
 
 func (p *confParser) errorf(format string, args ...any) error {
@@ -125,8 +127,8 @@ func (p *confParser) processSection(tok []string, conf Conf) error {
 
 		conf[cfgName] = append(list, toList(tempConf)...)
 	} else {
-		// Only the sections handled above can be there more than once.
-		if _, ok := conf[cfgName]; ok {
+		// Only the sections handled above can be there more than once. The last one counts.
+		if _, ok := conf[cfgName]; ok && p.strict {
 			return p.errorf("%s is given more than once", cfgName)
 		}
 
@@ -196,7 +198,7 @@ func (p *confParser) writeConf(tok []string, conf Conf) error {
 			listSep = " "
 		}
 
-		if !addToStrList(conf, cfgName, strings.Join(tok[1:], listSep)) {
+		if !addToStrList(conf, cfgName, strings.Join(tok[1:], listSep)) && p.strict {
 			return p.errorf("%s is given more than once, and one of its values can't be in a list", cfgName)
 		}
 
@@ -238,7 +240,14 @@ func (p *confParser) writeConf(tok []string, conf Conf) error {
 
 	default:
 		if len(tok) > 2 {
-			return p.errorf("%s has more than one value", cfgName)
+			err := p.errorf("%s has more than one value", cfgName)
+			if p.strict {
+				return err
+			}
+
+			p.log.Error(err, "Left out a setting", "config", cfgName)
+
+			break
 		}
 
 		conf[cfgName] = parseValue(cfgName, tok[1])
@@ -270,10 +279,10 @@ func parseValue(k string, val interface{}) interface{} {
 	return valStr
 }
 
-func process(log logr.Logger, scanner *bufio.Scanner, conf Conf) (Conf, error) {
+func process(log logr.Logger, scanner *bufio.Scanner, conf Conf, strict bool) (Conf, error) {
 	scanner.Buffer(nil, maxLineLength)
 
-	conf, err := (&confParser{scanner: scanner}).process(conf)
+	conf, err := (&confParser{log: log, scanner: scanner, strict: strict}).process(conf)
 	if err != nil {
 		log.V(1).Info("Unable to parse the config file", "err", err)
 		return nil, err
@@ -301,22 +310,16 @@ func (p *confParser) process(conf Conf) (Conf, error) {
 			continue
 		}
 
-		if err := p.checkNamespaceLine(p.scanner.Text()); err != nil {
-			return nil, err
-		}
-
 		tok := strings.Split(line, " ")
+
+		if p.strict {
+			if err := p.checkLine(p.scanner.Text(), tok); err != nil {
+				return nil, err
+			}
+		}
 
 		// End of Section
 		if tok[0] == "}" {
-			if p.depth == 1 {
-				return nil, p.errorf("'}' without a section that it ends")
-			}
-
-			if len(tok) > 1 {
-				return nil, p.errorf("something follows '}'")
-			}
-
 			return conf, nil
 		}
 
@@ -330,11 +333,37 @@ func (p *confParser) process(conf Conf) (Conf, error) {
 		return nil, p.errorf("%w", err)
 	}
 
-	if p.depth > 1 {
+	if p.depth > 1 && p.strict {
 		return nil, p.errorf("the section that starts in line %d has no end", start)
 	}
 
 	return conf, nil
+}
+
+// checkLine returns an error for a line that isn't read the way it looks. The line
+// split into words is tok.
+func (p *confParser) checkLine(line string, tok []string) error {
+	if err := p.checkNamespaceLine(line); err != nil {
+		return err
+	}
+
+	lastToken := tok[len(tok)-1]
+
+	switch {
+	case tok[0] == "}" && p.depth == 1:
+		return p.errorf("'}' without a section that it ends")
+	case tok[0] == "}" && len(tok) > 1:
+		return p.errorf("something follows '}'")
+	case tok[0] == "}":
+		return nil
+	case lastToken != "{" && slices.Contains(tok, "{"):
+		return p.errorf("nothing can follow '{' in a line")
+	// These would be taken for a part of the keys that flattenConf makes.
+	case strings.ContainsAny(tok[0], ".{}<>") && len(tok) > 1:
+		return p.errorf("the name of a setting has a character that isn't allowed")
+	default:
+		return nil
+	}
 }
 
 // checkNamespaceLine returns an error if a space or a '#' cuts the name of a
@@ -373,10 +402,6 @@ func (p *confParser) processLine(tok []string, conf Conf) error {
 		return p.errorf("there must be a space before '{'")
 	}
 
-	if lastToken != "{" && slices.Contains(tok, "{") {
-		return p.errorf("nothing can follow '{' in a line")
-	}
-
 	// Except end of section there should
 	// be atleast 2 tokens
 	if len(tok) < 2 {
@@ -388,11 +413,6 @@ func (p *confParser) processLine(tok []string, conf Conf) error {
 		}
 
 		return p.errorf("a setting without a value")
-	}
-
-	// These would be taken for a part of the keys that flattenConf makes.
-	if strings.ContainsAny(tok[0], ".{}<>") {
-		return p.errorf("the name of a setting has a character that isn't allowed")
 	}
 
 	// Start section

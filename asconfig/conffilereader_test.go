@@ -14,7 +14,7 @@ func TestProcessBenchmarkFlagWithoutValue(t *testing.T) {
 		t.Run(key, func(t *testing.T) {
 			scanner := bufio.NewScanner(strings.NewReader(key))
 
-			conf, err := process(logr.Discard(), scanner, Conf{})
+			conf, err := process(logr.Discard(), scanner, Conf{}, false)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -42,7 +42,7 @@ func TestProcessOrderByMemoryLimitSizeSuffix(t *testing.T) {
 		t.Run(tc.input, func(t *testing.T) {
 			scanner := bufio.NewScanner(strings.NewReader("order-by-memory-limit " + tc.input))
 
-			conf, err := process(logr.Discard(), scanner, Conf{})
+			conf, err := process(logr.Discard(), scanner, Conf{}, false)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -76,7 +76,7 @@ func TestProcessOrderByMemoryLimitMalformed(t *testing.T) {
 		t.Run(input, func(t *testing.T) {
 			scanner := bufio.NewScanner(strings.NewReader("order-by-memory-limit " + input))
 
-			conf, err := process(logr.Discard(), scanner, Conf{})
+			conf, err := process(logr.Discard(), scanner, Conf{}, false)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -107,7 +107,7 @@ func TestProcessDefaultTTL(t *testing.T) {
 		t.Run(tc.input, func(t *testing.T) {
 			scanner := bufio.NewScanner(strings.NewReader("default-ttl " + tc.input))
 
-			conf, err := process(logr.Discard(), scanner, Conf{})
+			conf, err := process(logr.Discard(), scanner, Conf{}, false)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -182,7 +182,7 @@ func TestProcessLoggingContext(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			scanner := bufio.NewScanner(strings.NewReader(tc.input))
 
-			conf, err := process(logr.Discard(), scanner, Conf{})
+			conf, err := process(logr.Discard(), scanner, Conf{}, false)
 			if tc.wantErr {
 				if !errors.Is(err, ErrConfigParse) {
 					t.Fatalf("expected %v, got %v", ErrConfigParse, err)

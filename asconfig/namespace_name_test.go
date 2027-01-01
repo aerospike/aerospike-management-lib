@@ -37,23 +37,23 @@ namespace test {
 // load returns the config with namespace name in each form.
 func (s *AsConfigTestSuite) load(name string) map[string]*AsConfig {
 	asConf, err := NewASConfigFromBytes(logr.Discard(),
-		[]byte(strings.Replace(goodAsConf, "namespace test {", "namespace "+name+" {", 1)), AeroConfig)
+		[]byte(strings.Replace(goodAsConf, "namespace test {", "namespace "+name+" {", 1)), AeroConfig, Strict())
 	s.Require().NoError(err)
 
 	yaml, err := NewASConfigFromBytes(logr.Discard(),
-		[]byte(strings.Replace(goodYAML, "- name: test", `- name: "`+name+`"`, 1)), YAML)
+		[]byte(strings.Replace(goodYAML, "- name: test", `- name: "`+name+`"`, 1)), YAML, Strict())
 	s.Require().NoError(err)
 
 	return map[string]*AsConfig{"conf": asConf, "yaml": yaml, "map": s.loadMap(name)}
 }
 
 func (s *AsConfigTestSuite) loadMap(name string) *AsConfig {
-	data, err := readYAML([]byte(goodYAML))
+	data, err := readYAML([]byte(goodYAML), true)
 	s.Require().NoError(err)
 
 	data["namespaces"].([]any)[0].(map[string]any)["name"] = name
 
-	conf, err := NewMapAsConfig(logr.Discard(), data)
+	conf, err := NewMapAsConfig(logr.Discard(), data, Strict())
 	s.Require().NoError(err)
 
 	return conf
@@ -109,7 +109,7 @@ xdr {
 		}
 	}
 }
-`), AeroConfig)
+`), AeroConfig, Strict())
 	s.Require().NoError(err)
 	s.requireNameError(conf, "namespace 'a:b': the name can't have a ':'")
 }
@@ -130,7 +130,7 @@ func (s *AsConfigTestSuite) TestNamespaceNameAccepted() {
 // The names of anything else aren't checked for these.
 func (s *AsConfigTestSuite) TestOtherNames() {
 	conf, err := NewASConfigFromBytes(logr.Discard(),
-		[]byte(strings.Replace(goodAsConf, "set s1 {", "set namespaces:x {", 1)), AeroConfig)
+		[]byte(strings.Replace(goodAsConf, "set s1 {", "set namespaces:x {", 1)), AeroConfig, Strict())
 	s.Require().NoError(err)
 
 	_, vErrs, err := conf.IsValid(logr.Discard(), "8.2.1")
@@ -155,7 +155,7 @@ func (s *AsConfigTestSuite) TestNamespaceLine() {
 	} {
 		s.Run(line, func() {
 			_, err := NewASConfigFromBytes(logr.Discard(),
-				[]byte(strings.Replace(goodAsConf, "namespace test {", line, 1)), AeroConfig)
+				[]byte(strings.Replace(goodAsConf, "namespace test {", line, 1)), AeroConfig, Strict())
 			if want == "" {
 				s.Require().NoError(err)
 				return

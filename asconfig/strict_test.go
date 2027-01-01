@@ -44,7 +44,7 @@ func (s *AsConfigTestSuite) TestYAMLErrors() {
 		"a number as a setting": {goodYAML + "1: {2: x}\n", ""},
 	} {
 		s.Run(name, func() {
-			_, err := NewASConfigFromBytes(logr.Discard(), []byte(tc.text), YAML)
+			_, err := NewASConfigFromBytes(logr.Discard(), []byte(tc.text), YAML, Strict())
 			s.Require().Error(err)
 			s.Require().ErrorContains(err, tc.want)
 		})
@@ -53,7 +53,7 @@ func (s *AsConfigTestSuite) TestYAMLErrors() {
 	for _, text := range []string{
 		goodYAML, "", goodYAML + "security: {}\n", replace("replication-factor: 2", "replication-factor: 2.0"),
 	} {
-		_, err := NewASConfigFromBytes(logr.Discard(), []byte(text), YAML)
+		_, err := NewASConfigFromBytes(logr.Discard(), []byte(text), YAML, Strict())
 		s.Require().NoError(err)
 	}
 }

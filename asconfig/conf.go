@@ -29,7 +29,7 @@ type CfgValue struct {
 // confIsValid checks if passed conf is valid. If it is not valid
 // then returns json validation error string. String is nil in case of other
 // error conditions.
-func confIsValid(log logr.Logger, flatConf *Conf, ver string) (bool, []*ValidationErr, error) {
+func confIsValid(log logr.Logger, flatConf *Conf, ver string, strict bool) (bool, []*ValidationErr, error) {
 	confJSON, err := json.Marshal(expandConf(log, flatConf, sep))
 	if err != nil {
 		return false, nil, fmt.Errorf("failed to do json.Marshal for flatten aerospike conf: %v", err)
@@ -54,7 +54,9 @@ func confIsValid(log logr.Logger, flatConf *Conf, ver string) (bool, []*Validati
 		return false, nil, err
 	}
 
-	vErrs = append(vErrs, textErrs(flatConf)...)
+	if strict {
+		vErrs = append(vErrs, textErrs(flatConf)...)
+	}
 
 	if result.Valid() && len(vErrs) == 0 {
 		return true, nil, nil
