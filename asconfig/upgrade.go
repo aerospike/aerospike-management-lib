@@ -47,6 +47,17 @@ func IsValidUpgrade(fromVersion, toVersion string) error {
 
 // IsUpgrade returns true if it is upgrade else false
 func IsUpgrade(fromVersion, toVersion string) (bool, error) {
+	// The key of a schema added with AddSchema holds no version to parse, so it is compared
+	// as its a.b.c base version: equal to that a.b.c, and older than any later patch such
+	// as a.b.c.1. A version is compared as given.
+	if base, ok := schemaBaseVersions[fromVersion]; ok {
+		fromVersion = base
+	}
+
+	if base, ok := schemaBaseVersions[toVersion]; ok {
+		toVersion = base
+	}
+
 	r, err := lib.CompareVersions(fromVersion, toVersion)
 	if err != nil {
 		return false, fmt.Errorf("failed to compare version fromVersion %s , toVersion %s: %v", fromVersion, toVersion, err)
