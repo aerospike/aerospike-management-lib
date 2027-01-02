@@ -3,6 +3,7 @@ package asconfig
 import (
 	"bufio"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -201,5 +202,74 @@ func TestProcessLoggingContext(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The server splits a line at any whitespace.
+func TestProcessWhitespaceInLines(t *testing.T) {
+	want := Conf{
+		"service": Conf{"proto-fd-max": int64(15000)},
+		"namespace": []Conf{{
+			"name":               "test",
+			"replication-factor": int64(2),
+			"storage-engine":     Conf{"type": "memory", "data-size": uint64(1073741824)},
+		}, {
+			"name": "shadow",
+			"storage-engine": Conf{
+				"type":   "device",
+				"device": []string{"/dev/nvme0n1:/dev/sdf"},
+			},
+		}},
+		"logging": []Conf{{"name": "console", "any": "info"}},
+	}
+
+	for name, space := range map[string]string{
+		"space":         " ",
+		"spaces":        "   ",
+		"tab":           "\t",
+		"tabs":          "\t\t",
+		"tab and space": "\t ",
+		"space and tab": " \t",
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := strings.ReplaceAll(`service_{
+proto-fd-max_15000
+}
+namespace_test_{
+replication-factor_2_# a_comment
+storage-engine_memory_{
+data-size_1G
+}
+}
+namespace_shadow_{
+storage-engine_device_{
+device_/dev/nvme0n1_/dev/sdf
+}
+}
+logging_{
+console_{
+context_any_info
+}
+}
+`, "_", space)
+
+			got, err := process(logr.Discard(), bufio.NewScanner(strings.NewReader(src)), Conf{})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("expected %v, got %v", want, got)
+			}
+		})
+	}
+}
+
+// The server takes it for a part of the name.
+func TestProcessNoBreakSpace(t *testing.T) {
+	scanner := bufio.NewScanner(strings.NewReader("proto-fd-max\u00a015000"))
+
+	if conf, err := process(logr.Discard(), scanner, Conf{}); !errors.Is(err, ErrConfigParse) {
+		t.Errorf("expected %v, got %v and %v", ErrConfigParse, err, conf)
 	}
 }

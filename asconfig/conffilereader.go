@@ -19,7 +19,10 @@ import (
 )
 
 var leadcloseWhtspRegex = regexp.MustCompile(`^[\s\p{Zs}]+|[\s\p{Zs}]+$`)
-var insideWhtspRegex = regexp.MustCompile(`[\s\p{Zs}]{2,}`)
+
+// A single one of the other spaces, such as a no-break space, stays, since the
+// server doesn't split a line at it.
+var insideWhtspRegex = regexp.MustCompile(`[\s\p{Zs}]{2,}|\s`)
 
 func parseLine(line string) string {
 	input := strings.Split(line, "#")[0]
