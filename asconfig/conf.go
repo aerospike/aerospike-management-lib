@@ -29,7 +29,7 @@ type CfgValue struct {
 // confIsValid checks if passed conf is valid. If it is not valid
 // then returns json validation error string. String is nil in case of other
 // error conditions.
-func confIsValid(log logr.Logger, flatConf *Conf, ver string) (bool, []*ValidationErr, error) {
+func confIsValid(log logr.Logger, flatConf *Conf, ver string, strict bool) (bool, []*ValidationErr, error) {
 	confJSON, err := json.Marshal(expandConf(log, flatConf, sep))
 	if err != nil {
 		return false, nil, fmt.Errorf("failed to do json.Marshal for flatten aerospike conf: %v", err)
@@ -49,11 +49,18 @@ func confIsValid(log logr.Logger, flatConf *Conf, ver string) (bool, []*Validati
 		return false, nil, err
 	}
 
-	if result.Valid() {
-		return true, nil, nil
+	vErrs, err := emptyLDAPErrs(flatConf, ver)
+	if err != nil {
+		return false, nil, err
 	}
 
-	vErrs := make([]*ValidationErr, 0)
+	if strict {
+		vErrs = append(vErrs, textErrs(flatConf)...)
+	}
+
+	if result.Valid() && len(vErrs) == 0 {
+		return true, nil, nil
+	}
 
 	for _, desc := range result.Errors() {
 		vErr := &ValidationErr{
@@ -67,6 +74,38 @@ func confIsValid(log logr.Logger, flatConf *Conf, ver string) (bool, []*Validati
 	}
 
 	return false, vErrs, ErrConfigSchema
+}
+
+// emptyLDAPErrs returns an error for an ldap section without settings. From 5.7.0 on,
+// the section turns LDAP on, and the server doesn't start without the settings that it
+// needs. The schemas don't have these as required.
+func emptyLDAPErrs(flatConf *Conf, ver string) ([]*ValidationErr, error) {
+	const (
+		ldapSection           = "security.ldap"
+		firstVersionTurningOn = "5.7.0"
+	)
+
+	section, ok := (*flatConf)[ldapSection].(Conf)
+	if !ok || len(section) > 0 {
+		return nil, nil
+	}
+
+	cmp, err := lib.CompareVersions(ver, firstVersionTurningOn)
+	if err != nil {
+		return nil, err
+	}
+
+	if cmp < 0 {
+		return nil, nil
+	}
+
+	return []*ValidationErr{{
+		ErrType:     "required",
+		Context:     "(root)." + ldapSection,
+		Description: "the ldap section is empty, and the server doesn't start without the LDAP server's settings",
+		Field:       ldapSection,
+		Value:       section,
+	}}, nil
 }
 
 func ConfValuesValid(flatConf *Conf) []*ValidationErr {

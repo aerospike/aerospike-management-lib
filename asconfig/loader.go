@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/go-logr/logr"
-	"gopkg.in/yaml.v3"
 
 	lib "github.com/aerospike/aerospike-management-lib"
 	"github.com/aerospike/aerospike-management-lib/info"
@@ -15,7 +14,7 @@ import (
 
 var ErrInvalidFormat = fmt.Errorf("invalid config format")
 
-func NewASConfigFromBytes(log logr.Logger, src []byte, srcFmt Format) (*AsConfig, error) {
+func NewASConfigFromBytes(log logr.Logger, src []byte, srcFmt Format, opts ...Option) (*AsConfig, error) {
 	var (
 		err error
 		cfg *AsConfig
@@ -23,9 +22,9 @@ func NewASConfigFromBytes(log logr.Logger, src []byte, srcFmt Format) (*AsConfig
 
 	switch srcFmt {
 	case YAML:
-		cfg, err = loadYAML(log, src)
+		cfg, err = loadYAML(log, src, opts)
 	case AeroConfig:
-		cfg, err = loadAsConf(log, src)
+		cfg, err = loadAsConf(log, src, opts)
 	case Invalid:
 		return nil, fmt.Errorf("%w %s", ErrInvalidFormat, srcFmt)
 	default:
@@ -50,15 +49,14 @@ func NewASConfigFromBytes(log logr.Logger, src []byte, srcFmt Format) (*AsConfig
 	cfg, err = NewMapAsConfig(
 		log,
 		*cmap,
+		opts...,
 	)
 
 	return cfg, err
 }
 
-func loadYAML(log logr.Logger, src []byte) (*AsConfig, error) {
-	var data map[string]any
-
-	err := yaml.Unmarshal(src, &data)
+func loadYAML(log logr.Logger, src []byte, opts []Option) (*AsConfig, error) {
+	data, err := readYAML(src, isStrict(opts))
 	if err != nil {
 		return nil, err
 	}
@@ -66,6 +64,7 @@ func loadYAML(log logr.Logger, src []byte) (*AsConfig, error) {
 	c, err := NewMapAsConfig(
 		log,
 		data,
+		opts...,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize asconfig from yaml: %w", err)
@@ -74,12 +73,12 @@ func loadYAML(log logr.Logger, src []byte) (*AsConfig, error) {
 	return c, nil
 }
 
-func loadAsConf(log logr.Logger, src []byte) (*AsConfig, error) {
+func loadAsConf(log logr.Logger, src []byte, opts []Option) (*AsConfig, error) {
 	reader := bytes.NewReader(src)
 
 	// TODO: Why doesn't the management lib do the map mutation? FromConfFile
 	// implies it does.
-	c, err := FromConfFile(log, reader)
+	c, err := FromConfFile(log, reader, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse asconfig file: %w", err)
 	}
@@ -91,8 +90,9 @@ func loadAsConf(log logr.Logger, src []byte) (*AsConfig, error) {
 	// so we modify the map here to match that format
 	cmap := *c.ToMap()
 
-	// revert the mutation happened in logging section
-	logging := lib.DeepCopy(cmap[info.ConfigLoggingContext])
+	// keep the logging section, if there is one, to revert its mutation
+	logging, hasLogging := cmap[info.ConfigLoggingContext]
+	logging = lib.DeepCopy(logging)
 
 	if err = mutateMap(cmap, []mapping{
 		typedContextsToObject,
@@ -101,11 +101,14 @@ func loadAsConf(log logr.Logger, src []byte) (*AsConfig, error) {
 		return nil, fmt.Errorf("failed to mutate config map: %w", err)
 	}
 
-	cmap[info.ConfigLoggingContext] = lib.DeepCopy(logging)
+	if hasLogging {
+		cmap[info.ConfigLoggingContext] = logging
+	}
 
 	c, err = NewMapAsConfig(
 		log,
 		cmap,
+		opts...,
 	)
 	if err != nil {
 		return nil, err

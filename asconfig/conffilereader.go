@@ -9,7 +9,9 @@ package asconfig
 
 import (
 	"bufio"
+	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -58,9 +60,28 @@ func toList(conf Conf) []Conf {
 	return confList
 }
 
-func processSection(
-	log logr.Logger, tok []string, scanner *bufio.Scanner, conf Conf,
-) error {
+const (
+	// maxLineLength is more than a line of a config file needs.
+	maxLineLength = 1024 * 1024
+	// maxDepth is more than the sections of a config file are nested.
+	maxDepth = 16
+)
+
+// confParser reads a config file. An error has the number of the line and not what is in
+// it. If strict, whatever it can't read is an error. Otherwise, it leaves out much of that.
+type confParser struct {
+	scanner *bufio.Scanner
+	log     logr.Logger
+	line    int
+	depth   int
+	strict  bool
+}
+
+func (p *confParser) errorf(format string, args ...any) error {
+	return fmt.Errorf("%w: line %d: "+format, append([]any{ErrConfigParse, p.line}, args...)...)
+}
+
+func (p *confParser) processSection(tok []string, conf Conf) error {
 	cfgName := tok[0]
 	// Unnamed Sections are simply processed as Map except special sections like logging
 	if len(tok) == 2 {
@@ -68,7 +89,12 @@ func processSection(
 			conf[cfgName] = make(Conf)
 		}
 
-		sec, err := process(log, scanner, conf[cfgName].(Conf))
+		section, ok := conf[cfgName].(Conf)
+		if !ok {
+			return p.errorf("%s is given more than once, and not only as a section", cfgName)
+		}
+
+		sec, err := p.process(section)
 		if err != nil {
 			return err
 		}
@@ -84,18 +110,28 @@ func processSection(
 
 	// All section starts with > 2 token are named
 	// section with possible multiple entries.
-	if _, ok := conf[cfgName]; !ok {
-		conf[cfgName] = make([]Conf, 0)
-	}
-
 	tempConf := make(Conf)
-	if err := processSection(log, tok[1:], scanner, tempConf); err != nil {
+	if err := p.processSection(tok[1:], tempConf); err != nil {
 		return err
 	}
 
 	if isListSection(cfgName) {
-		conf[cfgName] = append(conf[cfgName].([]Conf), toList(tempConf)...)
+		if _, ok := conf[cfgName]; !ok {
+			conf[cfgName] = make([]Conf, 0)
+		}
+
+		list, ok := conf[cfgName].([]Conf)
+		if !ok {
+			return p.errorf("%s is given more than once, and not only as a section", cfgName)
+		}
+
+		conf[cfgName] = append(list, toList(tempConf)...)
 	} else {
+		// Only the sections handled above can be there more than once. The last one counts.
+		if _, ok := conf[cfgName]; ok && p.strict {
+			return p.errorf("%s is given more than once", cfgName)
+		}
+
 		// process a non list named section (typed section)
 		seList := toList(tempConf)
 
@@ -117,32 +153,34 @@ func processSection(
 	return nil
 }
 
-func addToStrList(conf Conf, cfgName, val string) {
+// addToStrList returns whether the setting is a list so far.
+func addToStrList(conf Conf, cfgName, val string) bool {
 	if _, ok := conf[cfgName]; !ok {
 		conf[cfgName] = make([]string, 0)
 	}
 
-	if l, ok := conf[cfgName].([]string); ok {
+	l, ok := conf[cfgName].([]string)
+	if ok {
 		conf[cfgName] = append(l, val)
 	}
+
+	return ok
 }
 
-func writeConf(log logr.Logger, tok []string, conf Conf) error {
+func (p *confParser) writeConf(tok []string, conf Conf) error {
 	cfgName := tok[0]
 
 	// Handle special case for tls-authentication-client which can be a list
 	// or a string depending on its value
 	if cfgName == keyTLSAuthenticateClient {
 		if len(tok) < 2 {
-			log.Error(ErrConfigParse, "tls-authenticate-client requires a value")
-			return ErrConfigParse
+			return p.errorf("tls-authenticate-client requires a value")
 		}
 
 		v := strings.ToLower(tok[1])
 		if v == "false" || v == "any" {
 			if _, ok := conf[cfgName]; ok {
-				log.Error(ErrConfigParse, "tls-authenticate-client must only use 'any', 'false', or one or more subject names")
-				return ErrConfigParse
+				return p.errorf("tls-authenticate-client must only use 'any', 'false', or one or more subject names")
 			}
 
 			conf[cfgName] = tok[1]
@@ -160,7 +198,9 @@ func writeConf(log logr.Logger, tok []string, conf Conf) error {
 			listSep = " "
 		}
 
-		addToStrList(conf, cfgName, strings.Join(tok[1:], listSep))
+		if !addToStrList(conf, cfgName, strings.Join(tok[1:], listSep)) && p.strict {
+			return p.errorf("%s is given more than once, and one of its values can't be in a list", cfgName)
+		}
 
 		return nil
 	}
@@ -193,22 +233,19 @@ func writeConf(log logr.Logger, tok []string, conf Conf) error {
 	switch cfgName {
 	case "context":
 		if len(tok) < 3 {
-			log.Error(ErrConfigParse, "Logging context requires a context name and a level",
-				"config", cfgName, "token", tok,
-			)
-
-			return ErrConfigParse
+			return p.errorf("a logging context requires a context name and a level")
 		}
 
 		conf[tok[1]] = tok[2]
 
 	default:
 		if len(tok) > 2 {
-			log.Error(ErrConfigParse,
-				"Found > 2 tokens: Unknown format for config, "+
-					"while creating acc config struct",
-				"config", cfgName, "token", tok,
-			)
+			err := p.errorf("%s has more than one value", cfgName)
+			if p.strict {
+				return err
+			}
+
+			p.log.Error(err, "Left out a setting", "config", cfgName)
 
 			break
 		}
@@ -242,25 +279,43 @@ func parseValue(k string, val interface{}) interface{} {
 	return valStr
 }
 
-func process(log logr.Logger, scanner *bufio.Scanner, conf Conf) (Conf, error) {
-	for scanner.Scan() {
-		line := parseLine(scanner.Text())
+func process(log logr.Logger, scanner *bufio.Scanner, conf Conf, strict bool) (Conf, error) {
+	scanner.Buffer(nil, maxLineLength)
+
+	conf, err := (&confParser{log: log, scanner: scanner, strict: strict}).process(conf)
+	if err != nil {
+		log.V(1).Info("Unable to parse the config file", "err", err)
+		return nil, err
+	}
+
+	return conf, nil
+}
+
+// process reads up to the end of a section, or at the top level, of the file.
+func (p *confParser) process(conf Conf) (Conf, error) {
+	p.depth++
+	defer func() { p.depth-- }()
+
+	if p.depth > maxDepth {
+		return nil, p.errorf("more than %d nested sections", maxDepth)
+	}
+
+	start := p.line
+
+	for p.scanner.Scan() {
+		p.line++
+
+		line := parseLine(p.scanner.Text())
 		if line == "" {
 			continue
 		}
 
 		tok := strings.Split(line, " ")
 
-		// Zero tokens
-		if len(tok) == 0 {
-			log.Error(ErrConfigParse, "Config file line has 0 tokens")
-			return nil, ErrConfigParse
-		}
-
-		lastToken := tok[len(tok)-1]
-		if lastToken != "{" && strings.HasSuffix(lastToken, "{") {
-			log.Error(ErrConfigParse, "Config file items must have a space between them and '{' ", "token", lastToken)
-			return nil, ErrConfigParse
+		if p.strict {
+			if err := p.checkLine(p.scanner.Text(), tok); err != nil {
+				return nil, err
+			}
 		}
 
 		// End of Section
@@ -268,32 +323,102 @@ func process(log logr.Logger, scanner *bufio.Scanner, conf Conf) (Conf, error) {
 			return conf, nil
 		}
 
-		// Except end of section there should
-		// be atleast 2 tokens
-		if len(tok) < 2 {
-			// if enable benchmark presence is
-			// enable
-			if isSpecialBoolField(tok[0]) || isSpecialOrNormalBoolField(tok[0]) {
-				conf[tok[0]] = true
-				continue
-			}
-
-			log.Error(ErrConfigParse, "Config file line has  < 2 tokens:", "token", tok)
-
-			return nil, ErrConfigParse
-		}
-
-		// Start section
-		if tok[len(tok)-1] == "{" {
-			if err := processSection(log, tok, scanner, conf); err != nil {
-				return nil, err
-			}
-		} else {
-			if err := writeConf(log, tok, conf); err != nil {
-				return nil, err
-			}
+		if err := p.processLine(tok, conf); err != nil {
+			return nil, err
 		}
 	}
 
+	if err := p.scanner.Err(); err != nil {
+		p.line++
+		return nil, p.errorf("%w", err)
+	}
+
+	if p.depth > 1 && p.strict {
+		return nil, p.errorf("the section that starts in line %d has no end", start)
+	}
+
 	return conf, nil
+}
+
+// checkLine returns an error for a line that isn't read the way it looks. The line
+// split into words is tok.
+func (p *confParser) checkLine(line string, tok []string) error {
+	if err := p.checkNamespaceLine(line); err != nil {
+		return err
+	}
+
+	lastToken := tok[len(tok)-1]
+
+	switch {
+	case tok[0] == "}" && p.depth == 1:
+		return p.errorf("'}' without a section that it ends")
+	case tok[0] == "}" && len(tok) > 1:
+		return p.errorf("something follows '}'")
+	case tok[0] == "}":
+		return nil
+	case lastToken != "{" && slices.Contains(tok, "{"):
+		return p.errorf("nothing can follow '{' in a line")
+	// These would be taken for a part of the keys that flattenConf makes.
+	case strings.ContainsAny(tok[0], ".{}<>") && len(tok) > 1:
+		return p.errorf("the name of a setting has a character that isn't allowed")
+	default:
+		return nil
+	}
+}
+
+// checkNamespaceLine returns an error if a space or a '#' cuts the name of a
+// namespace short. The server ignores what follows them.
+func (p *confParser) checkNamespaceLine(line string) error {
+	words := strings.Fields(line)
+	if len(words) < 2 || words[0] != keyNamespace {
+		return nil
+	}
+
+	var name []string
+
+	for _, word := range words[1:] {
+		// The section starts here, or a comment.
+		if word == "{" || strings.HasPrefix(word, "{#") || strings.HasPrefix(word, "#") {
+			break
+		}
+
+		name = append(name, word)
+
+		if strings.Contains(word, "#") {
+			break
+		}
+	}
+
+	if len(name) > 1 || strings.Contains(strings.Join(name, ""), "#") {
+		return p.errorf("%s", namespaceNameProblem(strings.Join(name, " ")))
+	}
+
+	return nil
+}
+
+func (p *confParser) processLine(tok []string, conf Conf) error {
+	lastToken := tok[len(tok)-1]
+	if lastToken != "{" && strings.HasSuffix(lastToken, "{") {
+		return p.errorf("there must be a space before '{'")
+	}
+
+	// Except end of section there should
+	// be atleast 2 tokens
+	if len(tok) < 2 {
+		// if enable benchmark presence is
+		// enable
+		if isSpecialBoolField(tok[0]) || isSpecialOrNormalBoolField(tok[0]) {
+			conf[tok[0]] = true
+			return nil
+		}
+
+		return p.errorf("a setting without a value")
+	}
+
+	// Start section
+	if lastToken == "{" {
+		return p.processSection(tok, conf)
+	}
+
+	return p.writeConf(tok, conf)
 }

@@ -72,9 +72,9 @@ func writeLogContext(buf *bytes.Buffer, conf Conf, indent int) {
 
 		if syslogParamsSets.Contains(key) {
 			// This is non-context syslog specific key
-			writeField(buf, key, conf[key].(string), indent)
+			writeField(buf, key, fmt.Sprint(conf[key]), indent)
 		} else {
-			writeField(buf, "context "+key, conf[key].(string), indent)
+			writeField(buf, "context "+key, fmt.Sprint(conf[key]), indent)
 		}
 	}
 }
@@ -108,7 +108,12 @@ func writeLogSection(
 func writeTypedSection(
 	log logr.Logger, buf *bytes.Buffer, section string, conf Conf, indent int,
 ) {
-	typeStr := conf[keyType].(string)
+	typeStr, ok := conf[keyType].(string)
+	if !ok {
+		log.Error(errUnwritable, "Left out a section without a type", "section", section)
+		return
+	}
+
 	delete(conf, keyType)
 
 	if len(conf) > 0 {
@@ -160,8 +165,9 @@ func writeSection(
 		return
 	}
 
-	// Skip if no entry for the list.
-	if len(m) == 0 && !strings.EqualFold(section, "security") {
+	// An empty section sets nothing, except that security and its ldap section
+	// turn something on by being there.
+	if len(m) == 0 && !strings.EqualFold(section, "security") && !strings.EqualFold(section, "ldap") {
 		return
 	}
 
@@ -188,14 +194,26 @@ func writeListField(
 ) {
 	key = SingularOf(key)
 	if sep != "" {
-		buf.WriteString(
-			indentString(indent) + key + "    " + strings.ReplaceAll(
-				value, sep, " ",
-			) + "\n",
-		)
+		buf.WriteString(indentString(indent) + key + "    " + splitListValue(key, value, sep) + "\n")
 	} else {
 		buf.WriteString(indentString(indent) + key + "    " + value + "\n")
 	}
+}
+
+// splitListValue writes the parts of a value the way a config file has them, as
+// in "10.0.0.1 3002" for "10.0.0.1:3002".
+func splitListValue(key, value, sep string) string {
+	// The path of a feature key file has no parts, even if it is secrets:<key>.
+	if key == keyFeatureKeyFile {
+		return value
+	}
+
+	// An IPv6 address has the separator in it.
+	if host, rest, ok := strings.Cut(strings.TrimPrefix(value, "["), "]"); ok && value[0] == '[' {
+		return host + strings.ReplaceAll(rest, sep, " ")
+	}
+
+	return strings.ReplaceAll(value, sep, " ")
 }
 
 func writeField(buf *bytes.Buffer, key, value string, indent int) {

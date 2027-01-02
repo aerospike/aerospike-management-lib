@@ -80,6 +80,10 @@ func deHumanizeTime(val string) (any, error) {
 		return n, err
 	}
 
+	if n > math.MaxUint64/multiplier {
+		return 0, strconv.ErrRange
+	}
+
 	n *= multiplier
 
 	return n, nil
@@ -147,13 +151,13 @@ func expandConfMap(log logr.Logger, input *Conf, sep string) Conf {
 
 	for _, k := range keys {
 		v := (*input)[k]
-		switch v := v.(type) {
-		case Conf:
-			m[k] = expandConfMap(log, &v, sep)
 
-		default:
-			expandKey(log, m, SplitKey(log, k, sep), v)
+		// flattenConf keeps an empty section as a Conf, under its flat key.
+		if section, ok := v.(Conf); ok {
+			v = expandConfMap(log, &section, sep)
 		}
+
+		expandKey(log, m, SplitKey(log, k, sep), v)
 	}
 
 	return m
@@ -184,6 +188,12 @@ func expandConfList(log logr.Logger, input Conf) Conf {
 					index, ok := v2Conf[keyIndex].(int)
 					if !ok {
 						log.V(-1).Info("Index not available", "section", k, "key", k2)
+
+						continue
+					}
+
+					if index < 0 || index >= len(confList) {
+						log.Error(errDuplicateIndex, "Left out an item of a list section", "section", k, "key", k2)
 
 						continue
 					}
@@ -292,7 +302,8 @@ func getContainedName(log logr.Logger, fullKey, context string) (
 }
 
 // SplitKey splits key by using sep
-// it ignores sep inside sectionNameStartChar and sectionNameEndChar
+// it ignores sep inside sectionNameStartChar and sectionNameEndChar.
+// A name can have a sectionNameEndChar in it, other than right before sep.
 func SplitKey(log logr.Logger, key, sep string) []string {
 	sepRunes := []rune(sep)
 	if len(sepRunes) > 1 {
@@ -301,10 +312,21 @@ func SplitKey(log logr.Logger, key, sep string) []string {
 	}
 
 	openBracket := 0
+	inName := false // the part starts with sectionNameStartChar
+
+	var prev rune // 0 at the start of a part
+
 	f := func(c rune) bool {
-		if c == sepRunes[0] && openBracket == 0 {
+		if c == sepRunes[0] && openBracket <= 0 && (!inName || prev == SectionNameEndChar) {
+			openBracket, inName, prev = 0, false, 0
 			return true
 		}
+
+		if prev == 0 {
+			inName = c == SectionNameStartChar
+		}
+
+		prev = c
 
 		switch c {
 		case SectionNameStartChar:
@@ -949,7 +971,9 @@ func handleLoggingConfig(log logr.Logger, result Conf) {
 			// since logging expects fields like "namespace" and "tls" as strings instead of lists.
 			switch val := v.(type) {
 			case []string:
-				loggings[i][k] = val[0]
+				if len(val) > 0 {
+					loggings[i][k] = val[0]
+				}
 			case string:
 				// If the value is a string, we keep it as is.
 			default:
@@ -1000,10 +1024,10 @@ func convertInterfaceSlice(log logr.Logger, k string, v []interface{}) (result i
 			temp := make([]string, len(v))
 
 			for i, s := range v {
-				if boolVal, isBool := s.(bool); isBool && isSpecialStringField(k) {
-					temp[i] = strconv.FormatBool(boolVal)
+				if str, isStr := s.(string); isStr {
+					temp[i] = str
 				} else {
-					temp[i] = s.(string)
+					temp[i] = fmt.Sprint(s)
 				}
 			}
 

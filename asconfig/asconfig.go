@@ -11,6 +11,30 @@ import (
 type AsConfig struct {
 	baseConf *Conf
 	log      logr.Logger
+	strict   bool
+}
+
+// Option changes how a config is read and validated.
+type Option func(*AsConfig)
+
+// Strict turns on checks that refuse what the server accepts, but ignores or takes for
+// something else, as well as names of namespaces that cause trouble later. They apply to
+// reading the config and to IsValid. A cluster can be running with a config that they
+// refuse, so they are off by default.
+func Strict() Option {
+	return func(cfg *AsConfig) {
+		cfg.strict = true
+	}
+}
+
+func isStrict(opts []Option) bool {
+	var cfg AsConfig
+
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+
+	return cfg.strict
 }
 
 func New(log logr.Logger, bconf *Conf) *AsConfig {
@@ -31,7 +55,7 @@ type ValidationErr struct {
 
 // NewMapAsConfig creates AsConfig. Typically, an unmarshalled yaml file is passed in
 func NewMapAsConfig(
-	log logr.Logger, configMap map[string]interface{},
+	log logr.Logger, configMap map[string]interface{}, opts ...Option,
 ) (*AsConfig, error) {
 	baseConf, err := newMap(log, configMap)
 	if err != nil {
@@ -41,6 +65,7 @@ func NewMapAsConfig(
 	return &AsConfig{
 		log:      log,
 		baseConf: &baseConf,
+		strict:   isStrict(opts),
 	}, nil
 }
 
@@ -53,7 +78,7 @@ func newMap(log logr.Logger, configMap map[string]interface{}) (Conf, error) {
 func (cfg *AsConfig) IsValid(log logr.Logger, version string) (
 	bool, []*ValidationErr, error,
 ) {
-	return confIsValid(log, cfg.baseConf, version)
+	return confIsValid(log, cfg.baseConf, version, cfg.strict)
 }
 
 // ToConfFile returns DotConf
@@ -79,15 +104,15 @@ func (cfg *AsConfig) GetFlatMap() *Conf {
 }
 
 // FromConfFile unmarshales the aerospike config text in "in" into a new *AsConfig
-func FromConfFile(log logr.Logger, in io.Reader) (*AsConfig, error) {
+func FromConfFile(log logr.Logger, in io.Reader, opts ...Option) (*AsConfig, error) {
 	scanner := bufio.NewScanner(in)
 
-	configMap, err := process(log, scanner, Conf{})
+	configMap, err := process(log, scanner, Conf{}, isStrict(opts))
 	if err != nil {
 		return nil, err
 	}
 
-	return NewMapAsConfig(log, configMap)
+	return NewMapAsConfig(log, configMap, opts...)
 }
 
 // IsSupportedVersion returns true if version supported else false

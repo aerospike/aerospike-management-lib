@@ -3,6 +3,7 @@ package asconfig
 import (
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -846,6 +847,248 @@ func (s *AsConfigTestSuite) TestOrderByMemoryLimitValidation() {
 					"expected no validation error on order-by-memory-limit=%s (stored %v (%T))",
 					tc.value, stored, stored)
 			}
+		})
+	}
+}
+
+// An empty section below another one is a config like any other, in both formats.
+func (s *AsConfigTestSuite) TestEmptyNestedSections() {
+	const (
+		yamlConf = `
+service:
+  cluster-name: test
+logging:
+  - name: console
+    any: info
+security:
+  log: {}
+network:
+  service:
+    port: 3000
+  heartbeat:
+    mode: mesh
+    port: 3002
+  fabric:
+    port: 3001
+namespaces:
+  - name: ns.1
+    replication-factor: 2
+    geo2dsphere-within: {}
+    storage-engine:
+      type: memory
+      data-size: 1073741824
+`
+		dotConf = `
+service {
+    cluster-name test
+}
+logging {
+    console {
+        context any info
+    }
+}
+security {
+    log {
+    }
+}
+network {
+    service {
+        port 3000
+    }
+    heartbeat {
+        mode mesh
+        port 3002
+    }
+    fabric {
+        port 3001
+    }
+}
+namespace ns.1 {
+    replication-factor 2
+    geo2dsphere-within {
+    }
+    storage-engine memory {
+        data-size 1G
+    }
+}
+`
+	)
+
+	for format, src := range map[Format]string{YAML: yamlConf, AeroConfig: dotConf} {
+		s.Run(string(format), func() {
+			conf, err := NewASConfigFromBytes(logr.Discard(), []byte(src), format)
+			s.Require().NoError(err)
+
+			valid, vErrs, err := conf.IsValid(logr.Discard(), "8.1.0")
+			s.Require().NoError(err)
+			s.Empty(vErrs)
+			s.True(valid)
+
+			expanded := *conf.ToMap()
+			s.Equal(Conf{"log": Conf{}}, expanded["security"])
+			s.Equal(Conf{}, expanded["namespaces"].([]Conf)[0]["geo2dsphere-within"])
+			s.NotContains(expanded, "security.log")
+
+			// Neither sets anything, so neither is written.
+			written := conf.ToConfFile()
+			s.Contains(written, "\nsecurity {\n}\n")
+			s.NotContains(written, "geo2dsphere-within")
+		})
+	}
+}
+
+// Sections next to and inside an empty one are kept.
+func (s *AsConfigTestSuite) TestExpandEmptySections() {
+	flat := Conf{
+		"security":                             Conf{},
+		"security.ldap":                        Conf{},
+		"security.log.report-violation":        true,
+		"mod-lua":                              Conf{},
+		"namespaces.{a.b}.<index>":             0,
+		"namespaces.{a.b}.name":                "a.b",
+		"namespaces.{a.b}.geo2dsphere-within":  Conf{},
+		"namespaces.{a.b}.storage-engine.type": "memory",
+		"namespaces.{a.b}.sets.{s}.<index>":    0,
+		"namespaces.{a.b}.sets.{s}.name":       "s",
+		"network.service.port":                 3000,
+		"network.heartbeat":                    Conf{},
+	}
+
+	s.Equal(Conf{
+		"security": Conf{"ldap": Conf{}, "log": Conf{"report-violation": true}},
+		"mod-lua":  Conf{},
+		"namespaces": []Conf{{
+			"name":               "a.b",
+			"geo2dsphere-within": Conf{},
+			"storage-engine":     Conf{"type": "memory"},
+			"sets":               []Conf{{"name": "s"}},
+		}},
+		"network": Conf{"service": Conf{"port": 3000}, "heartbeat": Conf{}},
+	}, expandConf(logr.Discard(), &flat, sep))
+}
+
+// The server turns security and LDAP on when their sections are there.
+func (s *AsConfigTestSuite) TestWriteEmptySections() {
+	conf, err := NewMapAsConfig(logr.Discard(), Conf{"security": Conf{"ldap": Conf{}, "log": Conf{}}})
+	s.Require().NoError(err)
+	s.Equal("\nsecurity {\n\n    ldap {\n    }\n}\n", conf.ToConfFile())
+}
+
+// From 5.7.0 on, the server doesn't start with an empty ldap section.
+func (s *AsConfigTestSuite) TestEmptyLDAPSection() {
+	const rest = `
+service {
+    cluster-name test
+}
+network {
+    service {
+        port 3000
+    }
+    heartbeat {
+        mode mesh
+        port 3002
+    }
+    fabric {
+        port 3001
+    }
+}
+namespace test {
+    replication-factor 2
+    storage-engine device {
+        file /opt/aerospike/data/test.dat
+        filesize 1G
+    }
+}
+`
+
+	testCases := []struct {
+		name, version, security string
+		valid                   bool
+	}{
+		{"empty", "8.2.0", "security {\n ldap {\n }\n}\n", false},
+		{"empty, next to others", "8.2.0", "security {\n enable-quotas true\n ldap {\n }\n log {\n }\n}\n", false},
+		{"empty, first version", "5.7.0", "security {\n ldap {\n }\n}\n", false},
+		{"not empty", "8.2.0", "security {\n ldap {\n  server ldap://a\n }\n}\n", true},
+		{"no ldap", "8.2.0", "security {\n}\n", true},
+		// enable-ldap turned LDAP on.
+		{"empty, before", "5.6.0", "security {\n ldap {\n }\n}\n", true},
+	}
+
+	for _, tc := range testCases {
+		s.Run(tc.name, func() {
+			conf, err := NewASConfigFromBytes(logr.Discard(), []byte(tc.security+rest), AeroConfig)
+			s.Require().NoError(err)
+
+			valid, vErrs, err := conf.IsValid(logr.Discard(), tc.version)
+
+			// The other settings aren't valid for every version.
+			vErrs = slices.DeleteFunc(vErrs, func(v *ValidationErr) bool { return v.Context != "(root).security.ldap" })
+
+			if tc.valid {
+				s.Empty(vErrs)
+				return
+			}
+
+			s.False(valid)
+			s.Require().ErrorIs(err, ErrConfigSchema)
+			s.Require().Len(vErrs, 1)
+			s.Equal("required", vErrs[0].ErrType)
+		})
+	}
+}
+
+// The logging section is optional.
+func (s *AsConfigTestSuite) TestLoggingSection() {
+	const rest = `
+service {
+    cluster-name test
+}
+network {
+    service {
+        port 3000
+    }
+    heartbeat {
+        mode mesh
+        port 3002
+    }
+    fabric {
+        port 3001
+    }
+}
+namespace test {
+    replication-factor 2
+    storage-engine memory {
+        data-size 1G
+    }
+}
+`
+
+	testCases := []struct {
+		name, logging string
+		expected      any // nil if the config has no logging.
+	}{
+		{name: "none"},
+		{name: "empty", logging: "logging {\n}\n"},
+		{
+			name:     "one sink",
+			logging:  "logging {\n    console {\n        context any info\n    }\n}\n",
+			expected: []Conf{{"name": "console", "any": "info"}},
+		},
+	}
+
+	for _, tc := range testCases {
+		s.Run(tc.name, func() {
+			conf, err := NewASConfigFromBytes(logr.Discard(), []byte(tc.logging+rest), AeroConfig)
+			s.Require().NoError(err)
+
+			valid, vErrs, err := conf.IsValid(logr.Discard(), "8.1.0")
+			s.Require().NoError(err)
+			s.Empty(vErrs)
+			s.True(valid)
+
+			logging, ok := (*conf.ToMap())["logging"]
+			s.Equal(tc.expected != nil, ok)
+			s.Equal(tc.expected, logging)
 		})
 	}
 }
